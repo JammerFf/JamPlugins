@@ -1,0 +1,392 @@
+using Dalamud.Game.Addon.Lifecycle;
+using Dalamud.Game.Addon.Lifecycle.AddonArgTypes;
+using Dalamud.Game.ClientState.Conditions;
+using Dalamud.Memory;
+using Dalamud.Plugin.Services;
+using FFXIVClientStructs.FFXIV.Client.Game;
+using FFXIVClientStructs.FFXIV.Client.UI;
+using FFXIVClientStructs.FFXIV.Client.UI.Agent;
+using FFXIVClientStructs.FFXIV.Component.GUI;
+using MainCommand = Lumina.Excel.Sheets.MainCommand;
+
+namespace JTweaks.Housing;
+
+internal sealed unsafe class HousingShortcut : IDisposable
+{
+    private readonly IFramework framework;
+    private readonly IGameGui gui;
+    private readonly IClientState client;
+    private readonly IDataManager data;
+    private readonly IPluginLog log;
+    private readonly IAddonLifecycle lifecycle;
+    private readonly IPlayerState player;
+    private readonly ICondition conditions;
+    private readonly Action<string> say;
+    private readonly Func<bool> enabled;
+    private readonly CancellationTokenSource stop = new();
+    private Navigation? pending;
+    private uint? housingCommand;
+    private const string BrightnessWindow = "HousingDimmingMenu";
+
+    private sealed record Navigation(Request Request, uint Territory, long Deadline, Step Step,
+        string[]? Previous = null, nint ConfigAddress = 0, uint ConfigMask = 0);
+
+    internal HousingShortcut(IFramework framework, IGameGui gui, IClientState client, IDataManager data,
+        IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, Func<bool> enabled, Action<string> say)
+    {
+        this.framework = framework;
+        this.gui = gui;
+        this.client = client;
+        this.data = data;
+        this.log = log;
+        this.lifecycle = lifecycle;
+        this.player = player;
+        this.conditions = conditions;
+        this.say = say;
+        this.enabled = enabled;
+        framework.Update += OnUpdate;
+        lifecycle.RegisterListener(AddonEvent.PostSetup, "HousingConfig", ConfigOpened);
+    }
+
+    internal void Queue(Request request)
+    {
+        _ = framework.RunOnTick(() => Guard(() => Begin(request)), cancellationToken: stop.Token);
+    }
+
+    private bool CanControl(Property property)
+    {
+        if (!player.IsLoaded || player.CurrentWorld.RowId == 0 || player.CurrentWorld.RowId != player.HomeWorld.RowId
+            || conditions[ConditionFlag.BoundByDuty] || conditions[ConditionFlag.BoundByDuty56]
+            || conditions[ConditionFlag.BoundByDuty95]) return false;
+        return HousingManager.GetOwnedHouseId(EstateFor(property)).Id != 0;
+    }
+
+    private static EstateType EstateFor(Property property) => property switch
+    {
+        Property.Chamber => EstateType.PersonalChambers,
+        Property.Fc => EstateType.FreeCompanyEstate,
+        Property.Private => EstateType.PersonalEstate,
+        Property.Apartment => EstateType.ApartmentRoom,
+        _ => throw new ArgumentOutOfRangeException(nameof(property))
+    };
+
+    internal Property? CurrentProperty()
+    {
+        if (!client.IsLoggedIn || !player.IsLoaded || player.CurrentWorld.RowId == 0
+            || player.CurrentWorld.RowId != player.HomeWorld.RowId) return null;
+
+        var housing = HousingManager.Instance();
+        if (housing == null || !housing->IsInside() || housing->IsInWorkshop()) return null;
+
+        var current = housing->GetCurrentIndoorHouseId();
+        if (current.Id == 0) return null;
+
+        // Only preselect an exact owned location. An FC chamber and hall can share a plot.
+        var owned = Enum.GetValues<Property>().Select(property =>
+            (property, Location(HousingManager.GetOwnedHouseId(EstateFor(property))))).ToArray();
+        var originalDistrict = HousingManager.GetOriginalHouseTerritoryTypeId();
+        return Routes.MatchCurrentProperty(Location(current),
+            originalDistrict <= ushort.MaxValue ? (ushort)originalDistrict : (ushort)0, owned);
+    }
+
+    private static PropertyLocation Location(HouseId house) =>
+        new(house.WorldId, house.TerritoryTypeId, house.Unit.Value, house.WardIndex, house.RoomNumber);
+
+    private void Begin(Request request)
+    {
+        if (!enabled()) return;
+        if (!client.IsLoggedIn) { say("Log in first."); return; }
+
+        if (request.Route == Route.Brightness)
+        {
+            var housing = HousingManager.Instance();
+            if (housing == null || !housing->IsInside())
+            {
+                say("Try this from inside a house or private room.");
+                return;
+            }
+            var brightness = gui.GetAddonByName<AtkUnitBase>(BrightnessWindow);
+            if (brightness != null && brightness->IsVisible)
+            {
+                if (HasDialog("SelectYesno")) { say("Finish the game's confirmation first."); return; }
+                if (!brightness->IsReady) return;
+                if (pending?.Request.Route == Route.Brightness) pending = null;
+                if (pending != null) return;
+                brightness->Close(true);
+                CloseHousingAfterAccess(client.TerritoryType);
+                return;
+            }
+        }
+
+        if (request.Route == Route.Access && !CanControl(request.Property))
+        {
+            say($"Couldn't find that property on your home world, or housing controls aren't available here.");
+            return;
+        }
+
+        if (pending != null) { say("A housing shortcut is already opening."); return; }
+        var brightnessFromOpenHousing = request.Route == Route.Brightness && HasDialog("HousingMenu");
+        if ((!brightnessFromOpenHousing && HasDialog("HousingMenu")) || HasDialog(BrightnessWindow) || HasDialog("HousingSelectHouse") || HasDialog("HousingSubmenu") || HasDialog("HousingSubMenu") || HasDialog("SelectString") || HasDialog("SelectIconString") || HasDialog("SelectYesno") || HasDialog("HousingConfig"))
+        {
+            say("Close the current game dialog first.");
+            return;
+        }
+
+        if (data.Language != Dalamud.Game.ClientLanguage.English)
+        {
+            say("This preview uses English menu labels only. You can still type /housing manually.");
+            return;
+        }
+
+        if (brightnessFromOpenHousing)
+        {
+            pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing);
+            return;
+        }
+
+        if (housingCommand == null)
+        {
+            var matches = data.GetExcelSheet<MainCommand>()
+                .Where(row => string.Equals(row.Name.ToString(), "Housing", StringComparison.Ordinal))
+                .Select(row => row.RowId).Take(2).ToArray();
+            if (matches.Length != 1) { say("Couldn't find Housing in the game menu. Try /housing."); return; }
+            housingCommand = matches[0];
+        }
+
+        var ui = UIModule.Instance();
+        if (ui == null || !ui->IsMainCommandUnlocked(housingCommand.Value))
+        {
+            say("Housing settings aren't available right now.");
+            return;
+        }
+
+        pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing);
+        ui->ExecuteMainCommand(housingCommand.Value);
+    }
+
+    private bool HasDialog(string name) => gui.GetAddonByName(name).IsVisible;
+
+    private void OnUpdate(IFramework _)
+    {
+        if (!enabled()) { pending = null; return; }
+        if (pending != null) Guard(Advance);
+    }
+
+    private void Advance()
+    {
+        var nav = pending;
+        if (nav == null) return;
+        if (!client.IsLoggedIn || client.TerritoryType != nav.Territory ||
+            HasDialog("SelectYesno") || HasDialog("SelectIconString"))
+        {
+            pending = null;
+            return;
+        }
+        if (Environment.TickCount64 >= nav.Deadline)
+        {
+            pending = null;
+            var stoppedAt = FocusedAddon();
+            log.Information("JTweaks timed out at {Step}; focused={Focused}; values={Values}; HousingConfig={Config}.",
+                nav.Step, stoppedAt == null ? "(none)" : stoppedAt->NameString,
+                stoppedAt == null ? 0 : stoppedAt->AtkValuesCount, HasDialog("HousingConfig"));
+            say(nav.Request.Route == Route.Brightness
+                ? "Couldn't open Interior Settings. You can still select it from Housing."
+                : $"Stopped at {Routes.StepName(nav.Step)} for {Routes.PropertyName(nav.Request.Property)}. Nothing changed.");
+            return;
+        }
+
+        if (nav.Step == Step.BrightnessDialog)
+        {
+            if (HasDialog(BrightnessWindow)) pending = null;
+            return;
+        }
+
+        if (nav.Step == Step.AccessDialog)
+        {
+            if (nav.ConfigAddress != 0) ApplyGuestAccess(nav);
+            return;
+        }
+
+        var menuVisible = HasDialog("HousingMenu");
+        var selectVisible = HasDialog("SelectString");
+        var submenuVisible = HasDialog("HousingSubmenu") || HasDialog("HousingSubMenu");
+        var addonName = Routes.ChoiceAddon(nav.Step, menuVisible, selectVisible, submenuVisible);
+        var focused = FocusedAddon();
+        var focusedName = focused == null ? "" : focused->NameString;
+        var nativeEstateMenu = Routes.IsEstateChoiceWindow(nav.Step, focusedName);
+
+        var addon = nativeEstateMenu ? focused
+            : addonName is null ? null : gui.GetAddonByName<AtkUnitBase>(addonName);
+        if (addon == null || !addon->IsVisible || !addon->IsReady) return;
+
+        string[] labels;
+        if (nativeEstateMenu)
+        {
+            addonName = focusedName;
+            labels = ReadChoiceValues(addon);
+            if (Routes.FindChoice(nav.Request, nav.Step, labels) < 0)
+                labels = ReadChoiceList(addon);
+        }
+        else
+        {
+            var popup = ((AddonSelectString*)addon)->PopupMenu;
+            if (popup.EntryNames == null || popup.EntryCount is < 1 or > 32) return;
+            labels = new string[popup.EntryCount];
+            for (var i = 0; i < labels.Length; ++i)
+            {
+                var entry = (nint)popup.EntryNames[i].Value;
+                labels[i] = entry == 0 ? "" : MemoryHelper.ReadSeStringNullTerminated(entry).TextValue;
+            }
+        }
+
+        if (nav.Previous != null && labels.SequenceEqual(nav.Previous)) return;
+        var index = Routes.FindChoice(nav.Request, nav.Step, labels);
+        if (index < 0) return;
+
+        pending = nav.Request.Route == Route.Brightness
+            ? nav with { Step = Step.BrightnessDialog, Deadline = Environment.TickCount64 + 3500 }
+            : nav with { Step = nav.Step + 1, Previous = labels, Deadline = Environment.TickCount64 + 3500 };
+
+        // Match a native SelectString choice, including the close/update flag.
+        var value = default(AtkValue);
+        value.SetInt(index);
+        var accepted = addon->FireCallback(1, &value, true);
+        log.Information("JTweaks selected a validated housing option at {Step} in {Addon}; callback result={Accepted}.", nav.Step, addonName ?? "(unknown)", accepted);
+    }
+
+    private static string[] ReadChoiceValues(AtkUnitBase* addon)
+    {
+        const int CountSlot = 3;
+        const int FirstChoiceSlot = 7;
+        var values = addon->AtkValues;
+        if (values == null || addon->AtkValuesCount <= FirstChoiceSlot) return [];
+        var count = values[CountSlot].Type switch
+        {
+            AtkValueType.Int => values[CountSlot].Int,
+            AtkValueType.UInt when values[CountSlot].UInt <= 32 => (int)values[CountSlot].UInt,
+            _ => 0
+        };
+        if (count is < 1 or > 32 || addon->AtkValuesCount < FirstChoiceSlot + count) return [];
+        var labels = new string[count];
+        for (var i = 0; i < count; ++i)
+        {
+            var value = values[FirstChoiceSlot + i];
+            if (value.Type is not (AtkValueType.String or AtkValueType.ConstString or AtkValueType.ManagedString)) return [];
+            var entry = (nint)value.String.Value;
+            if (entry == 0) return [];
+            labels[i] = MemoryHelper.ReadSeStringNullTerminated(entry).TextValue;
+        }
+        return labels;
+    }
+
+    private static string[] ReadChoiceList(AtkUnitBase* addon)
+    {
+        var list = addon->GetComponentListById(3);
+        if (list == null) return [];
+        var count = list->GetItemCount();
+        if (count is < 1 or > 32) return [];
+        var labels = new string[count];
+        for (var i = 0; i < count; ++i)
+        {
+            var item = list->GetItemRenderer(i);
+            if (item == null || item->ButtonTextNode == null) return [];
+            labels[i] = item->ButtonTextNode->NodeText.ToString();
+        }
+        return labels;
+    }
+
+    private static AtkUnitBase* FocusedAddon()
+    {
+        var stage = AtkStage.Instance();
+        var manager = stage == null ? null : stage->RaptureAtkUnitManager;
+        return manager == null ? null : manager->AtkUnitManager.FocusedAddon;
+    }
+
+    private void ConfigOpened(AddonEvent _, AddonArgs args)
+    {
+        Guard(() =>
+        {
+            var nav = pending;
+            if (!enabled() || nav == null || nav.Step != Step.AccessDialog || nav.ConfigAddress != 0 ||
+                client.TerritoryType != nav.Territory || Environment.TickCount64 >= nav.Deadline ||
+                args is not AddonSetupArgs setup) return;
+
+            var input = (AtkValue*)setup.AtkValues;
+            if (setup.AtkValueCount < 2 || input == null || input[1].Type != AtkValueType.UInt || input[1].UInt > 3)
+            {
+                pending = null;
+                say("Guest access is open, but its settings weren't recognized. Nothing changed.");
+                return;
+            }
+            pending = nav with { ConfigAddress = args.Addon.Address, ConfigMask = input[1].UInt };
+        });
+    }
+
+    private void ApplyGuestAccess(Navigation nav)
+    {
+        var addon = gui.GetAddonByName<AtkUnitBase>("HousingConfig");
+        if (addon == null || (nint)addon != nav.ConfigAddress || !addon->IsVisible || !addon->IsReady) return;
+        pending = null;
+        if (!CanControl(nav.Request.Property)) { say("Housing controls are no longer available. Nothing changed."); return; }
+
+        var target = Routes.PropertyName(nav.Request.Property);
+        var desired = Routes.DesiredMask(nav.ConfigMask, nav.Request.Intent);
+        if (desired is null) { say("Didn't recognize the guest access settings. Nothing changed."); return; }
+        var state = (desired.Value & 1u) == 0 ? "locked" : "unlocked";
+        if (desired.Value == nav.ConfigMask)
+        {
+            if (addon->Close(false)) CloseHousingAfterAccess(nav.Territory);
+            say($"{target} was already {state}.");
+            return;
+        }
+
+        // Send one standard Apply through the guest-access dialog, preserving estate teleport permission.
+        Span<AtkValue> apply = stackalloc AtkValue[5];
+        apply.Clear();
+        apply[0].SetInt(0);
+        apply[1].SetUInt(desired.Value);
+        bool accepted;
+        fixed (AtkValue* values = apply) accepted = addon->FireCallback((uint)apply.Length, values, true);
+        if (!accepted)
+        {
+            say($"The game didn't accept the guest-access request for {target}. The menu was left open.");
+            return;
+        }
+        CloseHousingAfterAccess(nav.Territory);
+        say($"Requested {state} guest access for {target}. Check the game's notice to confirm.");
+    }
+
+    private void CloseHousingAfterAccess(uint territory)
+    {
+        _ = framework.RunOnTick(() => Guard(() =>
+        {
+            // Let the game finish the Apply/close first. Do not dismiss an error or confirmation.
+            if (!client.IsLoggedIn || client.TerritoryType != territory || pending != null ||
+                HasDialog("HousingConfig") || HasDialog(BrightnessWindow) || HasDialog("SelectYesno")) return;
+            var agents = AgentModule.Instance();
+            if (agents == null) return;
+            var housing = agents->GetAgentByInternalId(AgentId.Housing);
+            if (housing != null) housing->Hide();
+        }), delayTicks: 1, cancellationToken: stop.Token);
+    }
+
+    private void Guard(Action action)
+    {
+        try { action(); }
+        catch (Exception ex)
+        {
+            pending = null;
+            log.Warning(ex, "JTweaks housing shortcut stopped.");
+            say("The shortcut stopped. Use the normal Housing menu.");
+        }
+    }
+
+    public void Dispose()
+    {
+        framework.Update -= OnUpdate;
+        lifecycle.UnregisterListener(ConfigOpened);
+        stop.Cancel();
+        stop.Dispose();
+        pending = null;
+    }
+}
