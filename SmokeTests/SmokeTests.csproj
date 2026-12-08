@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../FishMemories/PlaqueStore.cs" Link="PlaqueStore.cs" />
+    <Reference Include="Lumina" HintPath="$(DalamudLibPath)\Lumina.dll" />
+    <Compile Include="../FishMemories/WoodenInlay.cs" Link="WoodenInlay.cs" />
+    <Compile Include="../FishMemories/PhysicalPlaque.cs" Link="PhysicalPlaque.cs" />
+    <Reference Include="Stagehand.Definitions" HintPath="$(StagehandLibPath)/Stagehand.Definitions.dll" />
+    <Compile Include="../FishMemories/AnchorData.cs" Link="AnchorData.cs" />
+    <Compile Include="../FishMemories/AquariumCatalog.cs" Link="AquariumCatalog.cs" />
+    <Compile Include="../FishMemories/PlaqueLayout.cs" Link="PlaqueLayout.cs" />
+    <Compile Include="../FishMemories/PlaqueMount.cs" Link="PlaqueMount.cs" />
+    <Compile Include="../FishMemories/PlaqueShareCode.cs" Link="PlaqueShareCode.cs" />
+  </ItemGroup>
+</Project>

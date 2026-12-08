@@ -6,17 +6,17 @@
     "AssemblyVersion": "1.1.10.0",
     "Description": "Physical plaque export to Stagehand. Open with /fishies. Upload is handled separately by PlayerSync.",
     "Punchline": "Name your fishies!!",
-    "IconUrl": "https://raw.githubusercontent.com/JammerFf/fishies-release/main/images/fishies-icon.png",
+    "IconUrl": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/images/fishies-icon.png",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
       "housing",
       "aquarium"
     ],
-    "RepoUrl": "https://github.com/JammerFf/fishies-release",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/fishies-release/main/dist/Fishies-1.1.10.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/fishies-release/main/dist/Fishies-1.1.10.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/fishies-release/main/dist/Fishies-1.1.10.zip",
+    "RepoUrl": "https://github.com/JammerFf/jam-repo",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/dist/Fishies-1.1.10.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/dist/Fishies-1.1.10.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/dist/Fishies-1.1.10.zip",
     "LastUpdate": "1796659880"
   },
   {

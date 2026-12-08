@@ -2,7 +2,7 @@
 
 One custom plugin repository for **Fishies** and **Jam's XIVKit**, by JammerFf.
 
-- **Fishies**: Name your fish and export aquarium plaques to Stagehand. Type /fishies to get started. [Documentation and source](https://github.com/JammerFf/fishies-release).
+- **Fishies**: Name your fish and export aquarium plaques to Stagehand. Type /fishies to get started. [Fishies instructions](FishMemories/README.md).
 - **Jam's XIVKit**: Shortcuts for housing guest access and interior brightness. Type /xivkit for the feature window, or /xivkit housing for the remote.
 
 ## Install
@@ -13,9 +13,8 @@ In /xlsettings, open Experimental, add this URL under Custom Plugin Repositories
 
 Open /xlplugins and search for the plugin you want. The URL is installable only when this repository is public.
 
-If Fishies is already installed from its original repository, you can leave that installation and feed alone. To switch it to the combined feed, back up your plugin settings first, then uninstall it, remove the old Fishies feed, and reinstall Fishies from this feed. For XIVKit installed from a local test feed, follow the same steps for that plugin and its old feed. Avoid installing duplicate copies.
+If you installed Fishies or XIVKit from an older feed, back up your plugin settings first. Then uninstall the plugin, remove its old feed, and reinstall it from this feed. Use only one feed for future updates.
 
-Fishies keeps using the original release packages; when publishing Fishies updates, keep its entry in repo.json in sync with the original release feed.
 
 ## XIVKit housing commands
 

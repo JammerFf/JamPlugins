@@ -1,0 +1,16 @@
+{
+  "Author": "JammerFf",
+  "Name": "Fishies",
+  "InternalName": "FishMemoriesSharingPreview",
+  "AssemblyVersion": "1.1.10.0",
+  "Description": "Physical plaque export to Stagehand. Open with /fishies. Upload is handled separately by PlayerSync.",
+  "Punchline": "Name your fishies!!",
+  "IconUrl": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/images/fishies-icon.png",
+  "ApplicableVersion": "any",
+  "DalamudApiLevel": 15,
+  "Tags": [
+    "housing",
+    "aquarium"
+  ],
+  "RepoUrl": "https://github.com/JammerFf/jam-repo"
+}
