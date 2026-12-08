@@ -7,6 +7,6 @@
   "Description": "A small kit of optional quality-of-life features. Housing adds a remote to lock or unlock guest access and open your interior brightness settings. Use /xivkit to toggle Housing, or /xivkit housing to open the remote.",
   "ApplicableVersion": "any",
   "DalamudApiLevel": 15,
-  "IconUrl": "https://raw.githubusercontent.com/JammerFf/jam-repo/main/images/xivkit-icon.png",
-  "RepoUrl": "https://github.com/JammerFf/jam-repo"
+  "IconUrl": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/images/xivkit-icon.png",
+  "RepoUrl": "https://github.com/JammerFf/JamPlugins"
 }

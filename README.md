@@ -9,7 +9,7 @@ Housing is the first feature: open a small remote for guest access and interior 
 1. Open /xlsettings, then go to **Experimental** > **Custom Plugin Repositories**.
 2. Add this URL and save:
 
-       https://raw.githubusercontent.com/JammerFf/jam-repo/main/repo.json
+       https://raw.githubusercontent.com/JammerFf/JamPlugins/main/repo.json
 
 3. Open /xlplugins, search for **Jam's XIVKit**, and click **Install**.
 
