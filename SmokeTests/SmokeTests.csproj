@@ -6,15 +6,15 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../FishMemories/PlaqueStore.cs" Link="PlaqueStore.cs" />
+    <Compile Include="../Fishies/PlaqueStore.cs" Link="PlaqueStore.cs" />
     <Reference Include="Lumina" HintPath="$(DalamudLibPath)\Lumina.dll" />
-    <Compile Include="../FishMemories/WoodenInlay.cs" Link="WoodenInlay.cs" />
-    <Compile Include="../FishMemories/PhysicalPlaque.cs" Link="PhysicalPlaque.cs" />
+    <Compile Include="../Fishies/WoodenInlay.cs" Link="WoodenInlay.cs" />
+    <Compile Include="../Fishies/PhysicalPlaque.cs" Link="PhysicalPlaque.cs" />
     <Reference Include="Stagehand.Definitions" HintPath="$(StagehandLibPath)/Stagehand.Definitions.dll" />
-    <Compile Include="../FishMemories/AnchorData.cs" Link="AnchorData.cs" />
-    <Compile Include="../FishMemories/AquariumCatalog.cs" Link="AquariumCatalog.cs" />
-    <Compile Include="../FishMemories/PlaqueLayout.cs" Link="PlaqueLayout.cs" />
-    <Compile Include="../FishMemories/PlaqueMount.cs" Link="PlaqueMount.cs" />
-    <Compile Include="../FishMemories/PlaqueShareCode.cs" Link="PlaqueShareCode.cs" />
+    <Compile Include="../Fishies/AnchorData.cs" Link="AnchorData.cs" />
+    <Compile Include="../Fishies/AquariumCatalog.cs" Link="AquariumCatalog.cs" />
+    <Compile Include="../Fishies/PlaqueLayout.cs" Link="PlaqueLayout.cs" />
+    <Compile Include="../Fishies/PlaqueMount.cs" Link="PlaqueMount.cs" />
+    <Compile Include="../Fishies/PlaqueShareCode.cs" Link="PlaqueShareCode.cs" />
   </ItemGroup>
 </Project>

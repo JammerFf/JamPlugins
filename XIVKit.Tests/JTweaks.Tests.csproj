@@ -6,6 +6,6 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../JTweaks/Housing/Routes.cs" Link="Routes.cs" />
+    <Compile Include="../XIVKit/Housing/Routes.cs" Link="Routes.cs" />
   </ItemGroup>
 </Project>
