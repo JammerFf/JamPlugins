@@ -1,31 +1,37 @@
-# Jam's Dalamud Repo
+# Jam's XIVKit
 
-One custom plugin repository for **Fishies** and **Jam's XIVKit**, by JammerFf.
+Some smol QoL tweaks for our smol indie company game.
 
-- **Fishies**: Name your fish and export aquarium plaques to Stagehand. Type /fishies to get started. [Fishies instructions](FishMemories/README.md).
-- **Jam's XIVKit**: Shortcuts for housing guest access and interior brightness. Type /xivkit for the feature window, or /xivkit housing for the remote.
+Housing is the first feature: open a small remote for guest access and interior brightness. Turn it on or off anytime from the XIVKit window.
 
 ## Install
 
-In /xlsettings, open Experimental, add this URL under Custom Plugin Repositories, and save:
+1. Open /xlsettings, then go to **Experimental** > **Custom Plugin Repositories**.
+2. Add this URL and save:
 
-    https://raw.githubusercontent.com/JammerFf/jam-repo/main/repo.json
+       https://raw.githubusercontent.com/JammerFf/jam-repo/main/repo.json
 
-Open /xlplugins and search for the plugin you want. The URL is installable only when this repository is public.
+3. Open /xlplugins, search for **Jam's XIVKit**, and click **Install**.
 
-If you installed Fishies or XIVKit from an older feed, back up your plugin settings first. Then uninstall the plugin, remove its old feed, and reinstall it from this feed. Use only one feed for future updates.
+Coming from the local preview? Back up your settings, uninstall the preview, and remove the old preview feed before reinstalling from the URL above.
 
+## Commands
 
-## XIVKit housing commands
+| Command | What it does |
+| --- | --- |
+| /xivkit | Opens the XIVKit window, where you can turn Housing on or off. |
+| /xivkit housing | Opens the remote and preselects your property if it recognizes it. |
+| /xivkit housing brightness | Opens or closes Interior Settings. Use Apply to save changes. |
+| /xivkit housing chamber | Toggles guest access for your FC private room. |
+| /xivkit housing fc | Toggles guest access for your FC house. |
+| /xivkit housing private | Toggles guest access for your personal house. |
+| /xivkit housing apt | Toggles guest access for your apartment. |
 
-- /xivkit: Enable or disable Housing.
-- /xivkit housing: Open the Housing Remote.
-- /xivkit housing brightness: Open or close Interior Settings. Use Apply to save brightness.
-- /xivkit housing chamber, fc, private, or apt: Toggle guest access. Add lock or unlock to set a specific state.
+Add lock or unlock to any of the four guest-access commands to set it directly, for example: /xivkit housing chamber lock.
 
-Housing shortcuts recognize English menu labels and do not bypass the game's permission checks.
+Housing shortcuts recognize English menu labels and follow the game's usual permission checks.
 
-## Build XIVKit
+## Build
 
 Build with .NET 10 and matching Dalamud API 15 client assemblies:
 
