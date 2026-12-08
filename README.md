@@ -18,7 +18,7 @@ Currently only contains housing feature: open a small remote for guest access an
 | Command | What it does |
 | --- | --- |
 | /xivkit | Opens the XIVKit window, where you can turn Housing on or off. |
-| /xivkit housing | Opens the remote and preselects your property if it recognizes it. |
+| /xivkit housing | Opens or closes the Housing Remote. On open, it preselects your property if it recognizes it. |
 | /xivkit housing brightness | Opens or closes Interior Settings. Use Apply to save changes. |
 | /xivkit housing chamber | Toggles guest access for your FC private room. |
 | /xivkit housing fc | Toggles guest access for your FC house. |

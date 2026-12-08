@@ -36,7 +36,7 @@ public sealed class Plugin : IDalamudPlugin
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
             () => configuration.HousingEnabled, Print);
 
-        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel. Add housing for the remote or housing brightness for interior lighting. Use housing <chamber|fc|private|apt> [lock|unlock] for guest access." }))
+        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel. Use housing to open or close the remote, or housing brightness for interior lighting. Use housing <chamber|fc|private|apt> [lock|unlock] for guest access." }))
         {
             housing.Dispose();
             throw new InvalidOperationException("The /xivkit command is already registered.");
@@ -60,7 +60,7 @@ public sealed class Plugin : IDalamudPlugin
         switch (request.Route)
         {
             case Route.Panel: kitOpen = !kitOpen; break;
-            case Route.HousingPanel: OpenPanel(); break;
+            case Route.HousingPanel: TogglePanel(); break;
             case Route.Help: Print(Help); break;
             default: housing.Queue(request); break;
         }
@@ -107,11 +107,10 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.End();
     }
 
-    private void OpenPanel()
+    private void TogglePanel()
     {
-        if (panelOpen) return;
-        pickPropertyOnOpen = true;
-        panelOpen = true;
+        panelOpen = !panelOpen;
+        pickPropertyOnOpen = panelOpen;
     }
 
     private void Draw()

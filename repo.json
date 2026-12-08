@@ -23,16 +23,17 @@
     "Author": "JammerFf",
     "Name": "Jam's XIVKit",
     "InternalName": "JTweaks",
-    "AssemblyVersion": "0.1.10.0",
+    "AssemblyVersion": "0.1.11.0",
     "Punchline": "Some smol QoL tweaks for our smol indie company game.",
     "Description": "A small kit of optional quality-of-life features. Housing adds a remote to lock or unlock guest access and open your interior brightness settings. Use /xivkit to toggle Housing, or /xivkit housing to open the remote.",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "IconUrl": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/images/xivkit-icon.png",
     "RepoUrl": "https://github.com/JammerFf/JamPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.10.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.10.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.10.zip",
-    "LastUpdate": "1796751989"
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.11.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.11.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.11.zip",
+    "LastUpdate": "1796753781",
+    "Changelog": "/xivkit housing now opens or closes the Housing Remote."
   }
 ]
