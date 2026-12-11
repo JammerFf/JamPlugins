@@ -265,4 +265,21 @@ Check(GuestTellCommand.SharedTell(guestSetting, 2), null);
 Check(RoomMatesRule.CompileEnabled([sharedEntry with { Enabled = false }]).Length, 0);
 Check<Request?>(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled(
     [new() { Pattern = "TestPear", Property = (int)Property.Apartment }, sharedEntry]), true, "TestPear3"), apartmentToggle);
+foreach (var level in Enumerable.Range(0, 6))
+{
+    var word = TriggerFamily.ForLevel(sharedEntry.Pattern, level)!;
+    var loud = RoomMatesRule.FirstMatch(sharedRules, true, word, false);
+    var quiet = RoomMatesRule.FirstMatch(sharedRules, true, word, true);
+    Check(loud?.HideOriginal, false);
+    Check(quiet?.HideOriginal, true);
+    Check(quiet?.Request, loud?.Request);
+    Check(RoomMatesRule.FirstMatch(sharedRules, false, word, true), null);
+}
+Check(RoomMatesRule.FirstMatch(sharedRules, true, "regular DM", true), null);
+Check(RoomMatesRule.FirstMatch(sharedRules, true, "TestPear20", true), null);
+Check(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled([sharedEntry with { Enabled = false }]),
+    true, "TestPear", true), null);
+var regexFirst = RoomMatesRule.CompileEnabled([new() { Pattern = "TestPear", Property = (int)Property.Apartment }, sharedEntry]);
+Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.HideOriginal, false);
+Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.Request, apartmentToggle);
 Console.WriteLine($"{checks} menu, command, access-preservation, Room mates, and Guest Remote checks passed.");

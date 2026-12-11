@@ -41,3 +41,5 @@ Add lock or unlock to any of the four guest-access commands to set it directly, 
 For manual setup, leave **Shared trigger** unchecked in Room mates and enter a regex for a guest-access toggle. In Guest Remote, turn off shared mode and right-click a button to set its individual recipient and literal tell text.
 
 These features start off. Room mates only processes incoming tells, and the first enabled rule that matches wins. Shared words are case-sensitive and aren't tied to a sender, so share them only with people you trust. Guest Remote sends ordinary tells and does not confirm that an action succeeded.
+
+On the receiving side, enable **Quiet shared-trigger tells (preview)** in Room mates to hide exact shared-trigger tells from game chat. It is off by default and does not change ordinary tells, legacy regex rules, or XIV Instant Messenger notifications.

@@ -30,7 +30,12 @@ internal sealed class RoomMatesRule
             .Select(entry => Create(entry.Pattern, (Property)entry.Property, entry.SharedTrigger))
             .OfType<RoomMatesRule>().ToArray();
 
-    internal static Request? FirstMatch(IReadOnlyList<RoomMatesRule> rules, bool incomingTell, string text)
+    internal static Request? FirstMatch(IReadOnlyList<RoomMatesRule> rules, bool incomingTell, string text) =>
+        FirstMatch(rules, incomingTell, text, quietSharedTriggers: false)?.Request;
+
+    internal readonly record struct TellMatch(Request Request, bool HideOriginal);
+
+    internal static TellMatch? FirstMatch(IReadOnlyList<RoomMatesRule> rules, bool incomingTell, string text, bool quietSharedTriggers)
     {
         if (!incomingTell || string.IsNullOrWhiteSpace(text)) return null;
         var started = Stopwatch.GetTimestamp();
@@ -38,7 +43,11 @@ internal sealed class RoomMatesRule
         {
             // Bound the amount of time several slow patterns spend on a single tell.
             if (Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 25) return null;
-            if (rule.Match(true, text) is { } result) return result;
+            if (rule.Match(true, text) is { } result)
+            {
+                // Don't hide matching legacy regex tells: a broad pattern could match real conversation.
+                return new(result, quietSharedTriggers && rule.triggerWord is not null);
+            }
         }
         return null;
     }

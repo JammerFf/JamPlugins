@@ -103,8 +103,11 @@ public sealed class Plugin : IDalamudPlugin
         if (!configuration.RoomMatesEnabled || message.LogKind != XivChatType.TellIncoming)
             return;
 
-        if (RoomMatesRule.FirstMatch(activeRoomMatesRules, true, message.OriginalMessage.ExtractText()) is { } request)
-            housing.Queue(request);
+        if (RoomMatesRule.FirstMatch(activeRoomMatesRules, true, message.OriginalMessage.ExtractText(),
+            configuration.RoomMatesQuietSharedTriggers) is not { } match) return;
+
+        housing.Queue(match.Request);
+        if (match.HideOriginal) message.PreventOriginal();
     }
 
     private bool SaveSettings()
@@ -157,6 +160,14 @@ public sealed class Plugin : IDalamudPlugin
         {
             ImGui.TextWrapped("Incoming tells only. If more than one enabled rule matches, only the first one runs.");
             ImGui.TextWrapped("Anyone whose tell matches can trigger a rule. Share your trigger only with people you trust.");
+            var quiet = configuration.RoomMatesQuietSharedTriggers;
+            if (ImGui.Checkbox("Quiet shared-trigger tells (preview)", ref quiet))
+            {
+                configuration.RoomMatesQuietSharedTriggers = quiet;
+                SaveSettings();
+            }
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip("Hides exact shared-trigger tells from game chat. Other plugins can still show them or play their own sounds.");
             if (!configuration.RoomMatesEnabled)
                 ImGui.TextDisabled("Off. Enable Room mates in /xivkit when ready.");
             ImGui.Spacing();
@@ -476,6 +487,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public bool GuestRemoteUseShared { get; set; }
     public GuestTell? GuestRemoteShared { get; set; }
     public bool RoomMatesEnabled { get; set; }
+    public bool RoomMatesQuietSharedTriggers { get; set; }
     public List<RoomMatesEntry>? RoomMatesRules { get; set; }
     // Read the single-rule preview's configuration on first load after updating.
     public string RoomMatesPattern { get; set; } = "";
