@@ -13,6 +13,20 @@ Check(Routes.Parse(" Lights "), new Request(Route.Help));
 Check(Routes.Parse("housing"), new Request(Route.HousingPanel));
 Check(Routes.Parse("housing brightness"), new Request(Route.Brightness));
 Check(Routes.Parse("housing brightness 9"), new Request(Route.Help));
+for (var level = 1; level <= 5; ++level)
+{
+    Check(Routes.Parse($"  Housing BRIGHTNESS {level}  "), new Request(Route.Brightness, BrightnessLevel: level));
+    for (var current = 0; current <= 5; ++current)
+    {
+        Check(Routes.BrightnessSliderTarget(current, current, level), (int?)level);
+        Check(Routes.BrightnessSliderTarget(current, 5 - current, level), (int?)(5 - level));
+    }
+}
+foreach (var bad in new[] { "0", "6", "01", "-1", "+1", "1.5", "2 extra", "５" })
+    Check(Routes.Parse("housing brightness " + bad), new Request(Route.Help));
+Check(Routes.BrightnessSliderTarget(1, 2, 4), null);
+Check(Routes.BrightnessSliderTarget(7, 2, 4), null);
+Check(Routes.BrightnessSliderTarget(1, 1, 0), null);
 Check(Routes.Parse("housing chamber"), new Request(Route.Access, Property.Chamber, Intent.Toggle));
 Check(Routes.Parse("  HOUSING fc   LOCK"), new Request(Route.Access, Property.Fc, Intent.Lock));
 Check(Routes.Parse("housing private unlock"), new Request(Route.Access, Property.Private, Intent.Unlock));
@@ -146,7 +160,7 @@ Check(CommandReference.IsHelpRequest("  HELP "), true);
 Check(CommandReference.IsHelpRequest("housing help"), false);
 Check(CommandReference.IsHelpRequest("help extra"), false);
 var helpLines = CommandReference.ChatLines().ToArray();
-Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates");
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote");
 Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);
@@ -158,4 +172,97 @@ foreach (var entry in CommandReference.Sections.SelectMany(section => section.En
     if (entry.Command != CommandReference.Help)
         Check(Routes.Parse(entry.Command[CommandReference.Root.Length..]).Route != Route.Help, true);
 }
-Console.WriteLine($"{checks} menu, command, access-preservation, and Room mates checks passed.");
+Check(Routes.Parse(" GUEST "), new Request(Route.GuestPanel));
+Check(Routes.Parse("guest send"), new Request(Route.Help));
+Check(Routes.CanRun(Route.GuestPanel, false), true);
+Check(helpLines.Any(line => line.StartsWith("/xivkit guest:")), true);
+
+var guestSetting = new GuestTell { Recipient = "Sample Friend@World", Trigger = "Porch lantern" };
+Check(GuestTellCommand.TryBuild(guestSetting, out var guestTell, out var guestError), true);
+Check(guestTell, "/tell Sample Friend@World Porch lantern");
+Check(guestError, "");
+Check(GuestTellCommand.TryBuild(guestSetting with
+    { Recipient = "  O'Name Test-Name@World2  ", Trigger = " two words! " }, out guestTell, out _), true);
+Check(guestTell, "/tell O'Name Test-Name@World2 two words!");
+foreach (var recipient in new[] { "Sample Friend", "Sample@World", "<t>", "Sample Friend@World extra",
+    "Sample Friend@@World", "Sample Friend@World\n", "Sample\tFriend@World", "/echo Sample Friend@World" })
+{
+    Check(GuestTellCommand.TryBuild(guestSetting with { Recipient = recipient }, out guestTell, out _), false);
+    Check(guestTell, "");
+}
+foreach (var trigger in new[] { "", "  ", "\nanything", "one\rtwo", "one\0two", "one\u2028two", "<t>",
+    " /logout", "one\u202Etwo", new string('a', 121) })
+{
+    Check(GuestTellCommand.TryBuild(guestSetting with { Trigger = trigger }, out guestTell, out _), false);
+    Check(guestTell, "");
+}
+Check(GuestTellCommand.TryBuild(null, out _, out _), false);
+Check(GuestTellCommand.TryBuild(new GuestTell(), out _, out _), false);
+
+var guestSlots = new HashSet<GuestButton> { GuestButton.Brightness };
+foreach (var property in Enum.GetValues<Property>())
+{
+    var (lockButton, unlockButton) = GuestTellCommand.AccessButtons(property);
+    Check(guestSlots.Add(lockButton), true);
+    Check(guestSlots.Add(unlockButton), true);
+}
+Check(guestSlots.Count, 9);
+for (var level = 1; level <= 5; ++level)
+{
+    var slot = GuestTellCommand.BrightnessButton(level);
+    Check(guestSlots.Add(slot), true);
+    Check(GuestTellCommand.IsBrightnessPreset(slot), true);
+}
+Check(guestSlots.Count, 14);
+Check((int)GuestButton.Brightness, 0);
+Check((int)GuestButton.ApartmentUnlock, 8);
+Check(GuestTellCommand.IsBrightnessPreset(GuestButton.Brightness), false);
+Check(GuestTellCommand.IsBrightnessPreset(GuestButton.ChamberUnlock), false);
+var savedGuestButtons = new Dictionary<GuestButton, GuestTell>
+{
+    [GuestButton.Brightness] = guestSetting,
+    [GuestButton.Brightness1] = guestSetting with { Trigger = "Dim lights" },
+    [GuestButton.Brightness5] = guestSetting with { Trigger = "Bright lights" },
+    [GuestButton.ChamberUnlock] = guestSetting,
+    [GuestButton.FcLock] = guestSetting with { Recipient = "Other Friend@World", Trigger = "Close gate" },
+};
+var guestJson = System.Text.Json.JsonSerializer.Serialize(savedGuestButtons);
+var reloadedGuestButtons = System.Text.Json.JsonSerializer.Deserialize<Dictionary<GuestButton, GuestTell>>(guestJson)!;
+Check(reloadedGuestButtons[GuestButton.ChamberUnlock], guestSetting);
+Check(reloadedGuestButtons[GuestButton.FcLock], savedGuestButtons[GuestButton.FcLock]);
+Check(reloadedGuestButtons.ContainsKey(GuestButton.ChamberLock), false);
+Check(reloadedGuestButtons[GuestButton.Brightness], guestSetting);
+Check(reloadedGuestButtons[GuestButton.Brightness1].Trigger, "Dim lights");
+Check(reloadedGuestButtons[GuestButton.Brightness5].Trigger, "Bright lights");
+Check(reloadedGuestButtons.ContainsKey(GuestButton.Brightness2), false);
+var sharedEntry = new RoomMatesEntry { Property = (int)Property.Private, Pattern = "TestPear", SharedTrigger = true };
+var sharedSource = guestSetting with { Trigger = sharedEntry.Pattern };
+var sharedEntriesJson = System.Text.Json.JsonSerializer.Serialize(new[] { sharedEntry });
+var sharedEntries = RoomMatesRule.LoadEntries(
+    System.Text.Json.JsonSerializer.Deserialize<List<RoomMatesEntry>>(sharedEntriesJson), null, 0);
+Check(sharedEntries.Single(), sharedEntry);
+var sharedRules = RoomMatesRule.CompileEnabled(sharedEntries);
+for (var level = 0; level <= 5; level++)
+{
+    var generated = GuestTellCommand.SharedTell(sharedSource, level);
+    var expected = level == 0 ? sharedEntry.Pattern : sharedEntry.Pattern + level;
+    Check(generated?.Trigger, expected);
+    Check(GuestTellCommand.TryBuild(generated, out var tell, out _), true);
+    Check(tell, $"/tell {sharedSource.Recipient} {expected}");
+    Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, true, expected),
+        level == 0 ? new(Route.Access, Property.Private, TellTriggered: true)
+            : new(Route.Brightness, Property.Private, TellTriggered: true, BrightnessLevel: level));
+    Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, false, expected), null);
+}
+foreach (var nonmatch in new[] { "testpear", "TestPear0", "TestPear6", "TestPear10", "xTestPear", "TestPear2 ", "TestPear+2", "TestPear２", "TestPear2x" })
+    Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, true, nonmatch), null);
+foreach (var invalid in new[] { "", "^TestPear$", "Test Pear", "TestPear3", "/echo", "TestPear\n", new string('A', 49) })
+    Check(RoomMatesRule.Create(invalid, Property.Private, shared: true), null);
+Check(TriggerFamily.IsWord("Blue9_Pear"), true);
+Check(GuestTellCommand.SharedTell(sharedSource, 6), null);
+Check(GuestTellCommand.SharedTell(null, 2), null);
+Check(GuestTellCommand.SharedTell(guestSetting, 2), null);
+Check(RoomMatesRule.CompileEnabled([sharedEntry with { Enabled = false }]).Length, 0);
+Check<Request?>(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled(
+    [new() { Pattern = "TestPear", Property = (int)Property.Apartment }, sharedEntry]), true, "TestPear3"), apartmentToggle);
+Console.WriteLine($"{checks} menu, command, access-preservation, Room mates, and Guest Remote checks passed.");

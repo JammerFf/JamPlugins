@@ -19,7 +19,12 @@ internal static class CommandReference
         new("Housing",
         [
             new(Root + " housing", "Open or close the Housing Remote."),
-            new(Root + " housing brightness", "Open or close Interior Settings. Use Apply to save changes."),
+            new(Root + " housing brightness", "Open or close the original Interior Settings menu."),
+            new(Root + " housing brightness 1", "Set the room you are in to brightness 1."),
+            new(Root + " housing brightness 2", "Set the room you are in to brightness 2."),
+            new(Root + " housing brightness 3", "Set the room you are in to brightness 3."),
+            new(Root + " housing brightness 4", "Set the room you are in to brightness 4."),
+            new(Root + " housing brightness 5", "Set the room you are in to brightness 5."),
             new(RoomMatesRule.Command(Property.Chamber), "Toggle guest access to your FC private room."),
             new(RoomMatesRule.Command(Property.Fc), "Toggle guest access to your FC house."),
             new(RoomMatesRule.Command(Property.Private), "Toggle guest access to your private house."),
@@ -27,7 +32,12 @@ internal static class CommandReference
         ],
         "Add lock or unlock to any guest access command to set it directly (e.g. /xivkit housing chamber lock). Toggle is the default."),
         new("Room mates", [],
-            "No separate slash command. Open /xivkit > Features > Room mates > Configure. Rules run one of the housing guest access toggles above."),
+            "No separate slash command. Open /xivkit > Features > Room mates > Configure. A regex rule toggles access; a shared trigger also accepts suffixes 1–5 for brightness in the selected property."),
+        new("Guest Remote",
+        [
+            new(Root + " guest", "Open or close the Guest Remote without sending a tell."),
+        ],
+        "Right-click to set individual triggers, or use one shared trigger with the recipient’s matching Room mates rule."),
     ];
 
     internal static bool IsHelpRequest(string input) =>

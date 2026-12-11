@@ -1,11 +1,11 @@
 namespace JTweaks.Housing;
 
-internal enum Route { Panel, HousingPanel, Brightness, Access, Help }
+internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel }
 internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
 
-internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default, bool TellTriggered = false);
+internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default, bool TellTriggered = false, int? BrightnessLevel = null);
 
 internal readonly record struct PropertyLocation(ushort World, ushort District, byte Unit, byte Ward, short Room)
 {
@@ -14,13 +14,32 @@ internal readonly record struct PropertyLocation(ushort World, ushort District, 
 
 internal static class Routes
 {
+    internal const int FirstBrightnessLevel = 1;
+    internal const int LastBrightnessLevel = 5;
+
+    internal static bool IsBrightnessLevel(int level) => level is >= FirstBrightnessLevel and <= LastBrightnessLevel;
+
+    // The game stores the opposite of the displayed brightness in some contexts.
+    // Use the current setting and untouched slider to determine direction, or stop.
+    internal static int? BrightnessSliderTarget(int currentLevel, int currentSlider, int requestedLevel) =>
+        !IsBrightnessLevel(requestedLevel) || currentLevel is < 0 or > 5 ? null
+        : currentSlider == currentLevel ? requestedLevel
+        : currentSlider == 5 - currentLevel ? 5 - requestedLevel : null;
+
     internal static Request Parse(string input)
     {
         var words = input.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return new(Route.Panel);
+        if (words.Length == 1 && words[0] == "guest") return new(Route.GuestPanel);
         if (words[0] != "housing") return new(Route.Help);
         if (words.Length == 1) return new(Route.HousingPanel);
-        if (words.Length == 2 && words[1] == "brightness") return new(Route.Brightness);
+        if (words[1] == "brightness")
+        {
+            if (words.Length == 2) return new(Route.Brightness);
+            if (words.Length == 3 && words[2].Length == 1 && IsBrightnessLevel(words[2][0] - '0'))
+                return new(Route.Brightness, BrightnessLevel: words[2][0] - '0');
+            return new(Route.Help);
+        }
         if (words.Length > 3) return new(Route.Help);
         Property? property = words[1] switch
         {
@@ -36,7 +55,7 @@ internal static class Routes
     }
 
     internal static bool CanRun(Route route, bool housingEnabled) =>
-        housingEnabled || route is Route.Panel or Route.Help;
+        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel;
 
     internal static Property? MatchCurrentProperty(PropertyLocation current, ushort originalDistrict,
         IReadOnlyList<(Property Property, PropertyLocation Location)> owned)

@@ -19,6 +19,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ICommandManager commands;
     private readonly IChatGui chat;
     private readonly HousingShortcut housing;
+    private readonly GuestRemoteWindow guestRemote;
     private readonly KitConfiguration configuration;
     private readonly IPluginLog log;
     private bool kitOpen;
@@ -28,6 +29,7 @@ public sealed class Plugin : IDalamudPlugin
     private bool roomMatesOpen;
     private string roomMatesPattern = "";
     private int roomMatesProperty;
+    private bool roomMatesShared;
     private readonly List<RoomMatesEntry> roomMatesEntries;
     private volatile RoomMatesRule[] activeRoomMatesRules = [];
     private int roomMatesEditIndex = -1;
@@ -42,6 +44,8 @@ public sealed class Plugin : IDalamudPlugin
         this.chat = chat;
         this.log = log;
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
+        configuration.GuestRemoteTells ??= new();
+        guestRemote = new(configuration, framework, player, SaveSettings, Print);
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
             request => request.TellTriggered ? configuration.RoomMatesEnabled : configuration.HousingEnabled, Print);
         roomMatesEntries = RoomMatesRule.LoadEntries(configuration.RoomMatesRules,
@@ -88,6 +92,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             case Route.Panel: kitOpen = !kitOpen; break;
             case Route.HousingPanel: TogglePanel(); break;
+            case Route.GuestPanel: guestRemote.Toggle(); break;
             case Route.Help: Print(CommandReference.UnknownCommand); break;
             default: housing.Queue(request); break;
         }
@@ -130,6 +135,7 @@ public sealed class Plugin : IDalamudPlugin
         roomMatesEditIndex = -1;
         roomMatesPattern = "";
         roomMatesProperty = 0;
+        roomMatesShared = false;
         roomMatesStatus = "";
     }
 
@@ -162,24 +168,31 @@ public sealed class Plugin : IDalamudPlugin
 
             ImGui.Spacing();
             ImGui.TextUnformatted(roomMatesEditIndex >= 0 ? $"Edit rule {roomMatesEditIndex + 1}" : "New rule");
-            ImGui.InputText("Trigger (regex)", ref roomMatesPattern, RoomMatesRule.MaxPatternLength + 1);
-            ImGui.TextDisabled("Use ^ and $ for an exact match.");
-            ImGui.Combo("Command", ref roomMatesProperty,
-                "/xivkit housing chamber\0/xivkit housing fc\0/xivkit housing private\0/xivkit housing apt\0");
+            ImGui.Checkbox("Shared trigger (access + brightness)", ref roomMatesShared);
+            ImGui.InputText(roomMatesShared ? "Trigger word###RoomMatesPattern" : "Trigger (regex)###RoomMatesPattern",
+                ref roomMatesPattern, RoomMatesRule.MaxPatternLength + 1);
+            if (roomMatesShared)
+            {
+                ImGui.TextWrapped(TriggerFamily.WordHint);
+                if (TriggerFamily.IsWord(roomMatesPattern))
+                    ImGui.TextWrapped($"{roomMatesPattern} toggles access; {roomMatesPattern}1 to {roomMatesPattern}5 set brightness while you're inside this property.");
+            }
+            else ImGui.TextDisabled("Use ^ and $ for an exact match.");
+            ImGui.Combo("Property", ref roomMatesProperty, "FC private room\0FC house\0Private house\0Apartment\0");
             var editing = roomMatesEditIndex >= 0;
             var atLimit = !editing && roomMatesEntries.Count >= RoomMatesRule.MaxRules;
             ImGui.BeginDisabled(atLimit);
             if (ImGui.Button(editing ? "Save changes" : "Add rule"))
             {
-                if (RoomMatesRule.Create(roomMatesPattern, (Property)roomMatesProperty) is null)
-                    roomMatesStatus = "Enter a valid, non-empty regex. No rules were changed.";
+                if (RoomMatesRule.Create(roomMatesPattern, (Property)roomMatesProperty, roomMatesShared) is null)
+                    roomMatesStatus = roomMatesShared ? TriggerFamily.WordHint : "Enter a valid, non-empty regex. No rules were changed.";
                 else
                 {
                     if (editing)
                         roomMatesEntries[roomMatesEditIndex] = roomMatesEntries[roomMatesEditIndex] with
-                            { Pattern = roomMatesPattern, Property = roomMatesProperty };
+                            { Pattern = roomMatesPattern, Property = roomMatesProperty, SharedTrigger = roomMatesShared };
                     else
-                        roomMatesEntries.Add(new() { Pattern = roomMatesPattern, Property = roomMatesProperty });
+                        roomMatesEntries.Add(new() { Pattern = roomMatesPattern, Property = roomMatesProperty, SharedTrigger = roomMatesShared });
                     ResetRoomMatesEditor();
                     SaveRoomMatesRules();
                 }
@@ -231,7 +244,7 @@ public sealed class Plugin : IDalamudPlugin
             new Vector2(0, height))) return;
 
         ImGui.TableSetupColumn("On", ImGuiTableColumnFlags.WidthFixed, 32 * scale);
-        ImGui.TableSetupColumn("Trigger (regex)", ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableSetupColumn("Trigger", ImGuiTableColumnFlags.WidthStretch, 1f);
         ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthStretch, 1.15f);
         ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 106 * scale);
         ImGui.TableSetupScrollFreeze(0, 1);
@@ -257,13 +270,16 @@ public sealed class Plugin : IDalamudPlugin
                 ImGui.SetTooltip(entry.Pattern);
             ImGui.TableNextColumn();
             ImGui.AlignTextToFramePadding();
-            ImGui.TextUnformatted(RoomMatesRule.Command((Property)entry.Property));
+            ImGui.TextUnformatted(entry.SharedTrigger
+                ? $"{Routes.PropertyName((Property)entry.Property)}: access + lights"
+                : RoomMatesRule.Command((Property)entry.Property));
             ImGui.TableNextColumn();
             if (ImGui.SmallButton("Edit"))
             {
                 roomMatesEditIndex = index;
                 roomMatesPattern = entry.Pattern;
                 roomMatesProperty = entry.Property;
+                roomMatesShared = entry.SharedTrigger;
                 roomMatesStatus = "";
             }
             ImGui.SameLine();
@@ -348,7 +364,25 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.SameLine();
         if (ImGui.Button("Configure##RoomMates")) OpenRoomMates();
         ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-        ImGui.TextDisabled("Toggle housing guest access from an incoming tell.");
+        ImGui.TextDisabled("Toggle guest access or set brightness from an incoming tell.");
+        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        var guestRemoteEnabled = configuration.GuestRemoteEnabled;
+        if (ImGui.Checkbox("Guest Remote", ref guestRemoteEnabled))
+        {
+            configuration.GuestRemoteEnabled = guestRemoteEnabled;
+            if (!guestRemoteEnabled) guestRemote.Hide();
+            SaveSettings();
+        }
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.GuestRemoteEnabled);
+        if (ImGui.Button("Open##GuestRemote")) guestRemote.Toggle();
+        ImGui.EndDisabled();
+        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
+        ImGui.TextDisabled("Send saved tell triggers to a friend.");
         ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
     }
 
@@ -391,6 +425,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         DrawKit();
         DrawRoomMates();
+        guestRemote.Draw();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -402,8 +437,13 @@ public sealed class Plugin : IDalamudPlugin
 
         if (ImGui.Begin("Housing Remote###JTweaksMain", ref panelOpen, ImGuiWindowFlags.AlwaysAutoResize))
         {
-            ImGui.TextUnformatted("Housing");
-            if (ImGui.Button("Brightness")) Run(new(Route.Brightness));
+            ImGui.TextUnformatted("Brightness");
+            for (var level = Routes.FirstBrightnessLevel; level <= Routes.LastBrightnessLevel; ++level)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button($"{level}##Brightness")) Run(new(Route.Brightness, BrightnessLevel: level));
+                if (ImGui.IsItemHovered()) ImGui.SetTooltip($"Set current room brightness to {level}");
+            }
             ImGui.Separator();
             ImGui.Combo("Property", ref selected, "Select a property\0FC private room\0FC house\0Private house\0Apartment\0");
             ImGui.BeginDisabled(selected == 0);
@@ -422,6 +462,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= Draw;
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
+        guestRemote.Dispose();
         housing.Dispose();
     }
 }
@@ -430,6 +471,10 @@ public sealed class KitConfiguration : IPluginConfiguration
 {
     public int Version { get; set; }
     public bool HousingEnabled { get; set; } = true;
+    public bool GuestRemoteEnabled { get; set; }
+    public Dictionary<GuestButton, GuestTell> GuestRemoteTells { get; set; } = new();
+    public bool GuestRemoteUseShared { get; set; }
+    public GuestTell? GuestRemoteShared { get; set; }
     public bool RoomMatesEnabled { get; set; }
     public List<RoomMatesEntry>? RoomMatesRules { get; set; }
     // Read the single-rule preview's configuration on first load after updating.

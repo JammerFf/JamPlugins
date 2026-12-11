@@ -8,6 +8,7 @@ public sealed record RoomMatesEntry
     public bool Enabled { get; init; } = true;
     public string Pattern { get; init; } = "";
     public int Property { get; init; }
+    public bool SharedTrigger { get; init; }
 }
 
 internal sealed class RoomMatesRule
@@ -18,7 +19,7 @@ internal sealed class RoomMatesRule
     internal static List<RoomMatesEntry> LoadEntries(List<RoomMatesEntry>? saved, string? legacyPattern, int legacyProperty)
     {
         if (saved is not null)
-            return saved.Where(entry => entry is not null && Create(entry.Pattern, (Property)entry.Property) is not null)
+            return saved.Where(entry => entry is not null && Create(entry.Pattern, (Property)entry.Property, entry.SharedTrigger) is not null)
                 .Take(MaxRules).ToList();
         return Create(legacyPattern, (Property)legacyProperty) is null
             ? [] : [new() { Pattern = legacyPattern!, Property = legacyProperty }];
@@ -26,7 +27,7 @@ internal sealed class RoomMatesRule
 
     internal static RoomMatesRule[] CompileEnabled(IEnumerable<RoomMatesEntry> entries) =>
         entries.Where(entry => entry.Enabled)
-            .Select(entry => Create(entry.Pattern, (Property)entry.Property))
+            .Select(entry => Create(entry.Pattern, (Property)entry.Property, entry.SharedTrigger))
             .OfType<RoomMatesRule>().ToArray();
 
     internal static Request? FirstMatch(IReadOnlyList<RoomMatesRule> rules, bool incomingTell, string text)
@@ -41,23 +42,37 @@ internal sealed class RoomMatesRule
         }
         return null;
     }
-    private readonly Regex regex;
+    private readonly Regex? regex;
+    private readonly string? triggerWord;
     private readonly Property property;
 
-    private RoomMatesRule(Regex regex, Property property) => (this.regex, this.property) = (regex, property);
+    private RoomMatesRule(Regex? regex, string? triggerWord, Property property) =>
+        (this.regex, this.triggerWord, this.property) = (regex, triggerWord, property);
 
-    internal static RoomMatesRule? Create(string? pattern, Property property)
+    internal static RoomMatesRule? Create(string? pattern, Property property, bool shared = false)
     {
         if (string.IsNullOrWhiteSpace(pattern) || pattern.Length > MaxPatternLength || !Enum.IsDefined(property))
             return null;
-        try { return new(new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(15)), property); }
+        if (shared)
+            return TriggerFamily.IsWord(pattern) ? new(null, pattern, property) : null;
+        try { return new(new Regex(pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(15)), null, property); }
         catch (ArgumentException) { return null; }
     }
 
     internal Request? Match(bool incomingTell, string text)
     {
         if (!incomingTell || string.IsNullOrWhiteSpace(text)) return null;
-        try { return regex.IsMatch(text) ? new(Route.Access, property, Intent.Toggle, TellTriggered: true) : null; }
+        if (triggerWord is { } word)
+        {
+            var level = TriggerFamily.Match(word, text);
+            return level switch
+            {
+                0 => new(Route.Access, property, Intent.Toggle, TellTriggered: true),
+                >= 1 and <= 5 => new(Route.Brightness, property, TellTriggered: true, BrightnessLevel: level),
+                _ => null,
+            };
+        }
+        try { return regex!.IsMatch(text) ? new(Route.Access, property, Intent.Toggle, TellTriggered: true) : null; }
         catch (RegexMatchTimeoutException) { return null; }
     }
 
@@ -69,4 +84,26 @@ internal sealed class RoomMatesRule
         Property.Apartment => "apt",
         _ => throw new ArgumentOutOfRangeException(nameof(property)),
     });
+}
+
+internal static class TriggerFamily
+{
+    internal const int MaxWordLength = 48;
+    internal const string WordHint = "Use one word (letters, numbers, - or _), starting and ending with a letter.";
+
+    internal static bool IsWord(string? word) =>
+        word is { Length: >= 1 and <= MaxWordLength }
+        && char.IsAsciiLetter(word[0]) && char.IsAsciiLetter(word[^1])
+        && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
+    internal static string? ForLevel(string? word, int level) =>
+        !IsWord(word) ? null : level == 0 ? word : Routes.IsBrightnessLevel(level) ? word + (char)('0' + level) : null;
+
+    internal static int? Match(string word, string text)
+    {
+        if (text.Equals(word, StringComparison.Ordinal)) return 0;
+        if (text.Length != word.Length + 1 || !text.StartsWith(word, StringComparison.Ordinal)) return null;
+        var level = text[^1] - '0';
+        return Routes.IsBrightnessLevel(level) ? level : null;
+    }
 }

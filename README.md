@@ -2,7 +2,9 @@
 
 Some smol QoL tweaks for our smol indie company game!!
 
-**Housing** opens a small remote for guest access and interior brightness. **Room mates** lets people toggle housing guest access by sending you a matching tell. Both features are configurable in /xivkit.
+- **Housing:** Control guest access and set interior brightness with a small remote.
+- **Room mates:** Use incoming tells to toggle guest access or set brightness.
+- **Guest Remote:** Send a configured tell with one click.
 
 ## Install
 
@@ -17,21 +19,25 @@ Some smol QoL tweaks for our smol indie company game!!
 
 | Command | What it does |
 | --- | --- |
-| /xivkit | Opens the XIVKit window, where you can configure Housing and Room mates or open the Commands List tab. |
+| /xivkit | Opens the feature settings and Commands List. |
 | /xivkit help | Prints the grouped command list in your chat. |
-| /xivkit housing | Opens or closes the Housing Remote. On open, it preselects your property if it recognizes it. |
-| /xivkit housing brightness | Opens or closes Interior Settings. Use Apply to save changes. |
+| /xivkit housing | Opens or closes the Housing Remote, with the current property preselected when recognized. |
+| /xivkit housing brightness | Opens or closes Interior Settings. |
+| /xivkit housing brightness 1–5 | Sets the brightness of the property you're inside. Replace 1–5 with one number. |
 | /xivkit housing chamber | Toggles guest access for your FC private room. |
 | /xivkit housing fc | Toggles guest access for your FC house. |
 | /xivkit housing private | Toggles guest access for your personal house. |
 | /xivkit housing apt | Toggles guest access for your apartment. |
+| /xivkit guest | Opens or closes the Guest Remote without sending a tell. |
 
 Add lock or unlock to any of the four guest-access commands to set it directly, for example: /xivkit housing chamber lock.
 
-## Room mates
+## Room mates and Guest Remote
 
-1. Open /xivkit and select **Configure** next to **Room mates**.
-2. Enter a regex trigger (for example, ^porch-lantern$ for an exact match), pick one of the four housing toggle commands, and click **Add rule**.
-3. Enable **Room mates** in /xivkit. Each rule has its own checkbox, plus **Edit** and **Delete**.
+1. **Receiver:** Enable Room mates in /xivkit, click **Configure**, and choose the property. Check **Shared trigger**, enter a distinct word without regex markers, and save the rule.
+2. **Sender:** Enable Guest Remote in /xivkit and open /xivkit guest. Check **Use one shared trigger**, enter the receiver as First Last@World and the same word, then save.
+3. **Toggle guest access** sends the word by itself. Buttons **1–5** add a digit to set brightness. The receiver must be inside the rule's property and have lighting permissions.
 
-The feature starts off. It only listens to incoming tells, and only the first enabled rule that matches runs. It matches the message text, not the sender: anyone who sends a matching tell can trigger the toggle. Use a distinct phrase and share it only with people you trust.
+For manual setup, leave **Shared trigger** unchecked in Room mates and enter a regex for a guest-access toggle. In Guest Remote, turn off shared mode and right-click a button to set its individual recipient and literal tell text.
+
+These features start off. Room mates only processes incoming tells, and the first enabled rule that matches wins. Shared words are case-sensitive and aren't tied to a sender, so share them only with people you trust. Guest Remote sends ordinary tells and does not confirm that an action succeeded.

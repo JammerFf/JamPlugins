@@ -29,7 +29,8 @@ internal sealed unsafe class HousingShortcut : IDisposable
     private const string BrightnessWindow = "HousingDimmingMenu";
 
     private sealed record Navigation(Request Request, uint Territory, long Deadline, Step Step,
-        string[]? Previous = null, nint ConfigAddress = 0, uint ConfigMask = 0);
+        string[]? Previous = null, nint ConfigAddress = 0, uint ConfigMask = 0, ulong IndoorHouse = 0,
+        nint DimmingAddress = 0, int? SliderTarget = null, bool ApplySent = false);
 
     internal HousingShortcut(IFramework framework, IGameGui gui, IClientState client, IDataManager data,
         IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, Func<Request, bool> enabled, Action<string> say)
@@ -97,6 +98,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
         if (!enabled(request)) return;
         if (!client.IsLoggedIn) { say("Log in first."); return; }
 
+        ulong indoorHouse = 0;
         if (request.Route == Route.Brightness)
         {
             var housing = HousingManager.Instance();
@@ -105,9 +107,25 @@ internal sealed unsafe class HousingShortcut : IDisposable
                 say("Try this from inside a house or private room.");
                 return;
             }
+            if (request.BrightnessLevel is { } level)
+            {
+                if (!Routes.IsBrightnessLevel(level) || !housing->HasHousePermissions() || housing->IsInWorkshop()
+                    || (indoorHouse = housing->GetCurrentIndoorHouseId().Id) == 0)
+                {
+                    say("Stand inside a property where you can edit the lighting.");
+                    return;
+                }
+                if (request.TellTriggered && CurrentProperty() != request.Property)
+                {
+                    say("Room mates brightness only runs while you're inside the property selected for this rule.");
+                    return;
+                }
+                if (pending != null) { say("A housing shortcut is already opening."); return; }
+            }
             var brightness = gui.GetAddonByName<AtkUnitBase>(BrightnessWindow);
             if (brightness != null && brightness->IsVisible)
             {
+                if (request.BrightnessLevel != null) { say("Close Interior Settings before using a brightness preset."); return; }
                 if (HasDialog("SelectYesno")) { say("Finish the game's confirmation first."); return; }
                 if (!brightness->IsReady) return;
                 if (pending?.Request.Route == Route.Brightness) pending = null;
@@ -140,7 +158,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
 
         if (brightnessFromOpenHousing)
         {
-            pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing);
+            pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing, IndoorHouse: indoorHouse);
             return;
         }
 
@@ -160,7 +178,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
             return;
         }
 
-        pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing);
+        pending = new(request, client.TerritoryType, Environment.TickCount64 + 3500, Step.Housing, IndoorHouse: indoorHouse);
         ui->ExecuteMainCommand(housingCommand.Value);
     }
 
@@ -190,14 +208,17 @@ internal sealed unsafe class HousingShortcut : IDisposable
                 nav.Step, stoppedAt == null ? "(none)" : stoppedAt->NameString,
                 stoppedAt == null ? 0 : stoppedAt->AtkValuesCount, HasDialog("HousingConfig"));
             say(nav.Request.Route == Route.Brightness
-                ? "Couldn't open Interior Settings. You can still select it from Housing."
+                ? nav.Request.BrightnessLevel is null
+                    ? "Couldn't open Interior Settings. You can still select it from Housing."
+                    : nav.ApplySent ? "Couldn’t confirm the brightness change. Check Interior Settings." : "Couldn’t apply the preset. Use Interior Settings to set it manually."
                 : $"Stopped at {Routes.StepName(nav.Step)} for {Routes.PropertyName(nav.Request.Property)}. Nothing changed.");
             return;
         }
 
         if (nav.Step == Step.BrightnessDialog)
         {
-            if (HasDialog(BrightnessWindow)) pending = null;
+            if (nav.Request.BrightnessLevel is { } level) SetBrightness(nav, level);
+            else if (HasDialog(BrightnessWindow)) pending = null;
             return;
         }
 
@@ -252,6 +273,117 @@ internal sealed unsafe class HousingShortcut : IDisposable
         value.SetInt(index);
         var accepted = addon->FireCallback(1, &value, true);
         log.Information("JTweaks selected a validated housing option at {Step} in {Addon}; callback result={Accepted}.", nav.Step, addonName ?? "(unknown)", accepted);
+    }
+
+    private void SetBrightness(Navigation nav, int level)
+    {
+        var housing = HousingManager.Instance();
+        if (housing == null || !housing->IsInside() || housing->IsInWorkshop() || !housing->HasHousePermissions()
+            || housing->GetCurrentIndoorHouseId().Id != nav.IndoorHouse)
+        {
+            pending = null;
+            say("The room or your housing permissions changed. Stopped the brightness shortcut.");
+            return;
+        }
+
+        var addon = gui.GetAddonByName<AtkUnitBase>(BrightnessWindow);
+        if (nav.ApplySent)
+        {
+            if ((addon == null || !addon->IsVisible) && housing->GetBrightness() == level)
+            {
+                pending = null;
+                CloseHousingAfterAccess(nav.Territory);
+                say($"Brightness set to {level}.");
+            }
+            return;
+        }
+        if (addon == null || !addon->IsVisible || !addon->IsReady) return;
+        if (nav.DimmingAddress != 0 && nav.DimmingAddress != (nint)addon)
+        {
+            pending = null;
+            return;
+        }
+        if (!TryFindBrightnessControls(addon, out var slider, out var apply, out var click))
+        {
+            pending = null;
+            var missing = slider == null ? "slider" : apply == null ? "Confirm button" : "Confirm button action";
+            log.Information("XIVKit brightness control not recognized: {Control}.", missing);
+            say($"Couldn't recognize the brightness {missing}. Interior Settings was left open.");
+            return;
+        }
+
+        if (nav.SliderTarget is not { } target)
+        {
+            var current = housing->GetBrightness();
+            var step = Routes.BrightnessSliderTarget(current, slider->Value, level);
+            if (step is null)
+            {
+                pending = null;
+                say("Couldn't verify the brightness slider. Interior Settings was left open.");
+                return;
+            }
+            if (current == level)
+            {
+                pending = null;
+                if (addon->Close(false)) CloseHousingAfterAccess(nav.Territory);
+                say($"Brightness was already {level}.");
+                return;
+            }
+            pending = nav with { DimmingAddress = (nint)addon, SliderTarget = step,
+                Deadline = Environment.TickCount64 + 3500 };
+            // Use the native slider event so the game's normal preview and Confirm logic run.
+            slider->SetValue(step.Value, true);
+            return;
+        }
+
+        if (slider->Value != target || !apply->IsEnabled) return;
+        pending = nav with { ApplySent = true, Deadline = Environment.TickCount64 + 3500 };
+        var data = default(AtkEventData);
+        var evt = *click;
+        addon->ReceiveEvent(AtkEventType.ButtonClick, (int)evt.Param, &evt, &data);
+    }
+
+    private static bool TryFindBrightnessControls(AtkUnitBase* addon,
+        out AtkComponentSlider* slider, out AtkComponentButton* apply, out AtkEvent* click)
+    {
+        slider = null;
+        apply = null;
+        click = null;
+        var nodes = addon->UldManager.NodeList;
+        var count = addon->UldManager.NodeListCount;
+        if (nodes == null || count is < 1 or > 256) return false;
+        for (var i = 0; i < count; ++i)
+        {
+            var node = nodes[i];
+            if (node == null || (ushort)node->Type < 1000 || !node->IsVisible()) continue;
+            var component = ((AtkComponentNode*)node)->Component;
+            if (component == null || component->OwnerNode != (AtkComponentNode*)node) continue;
+            switch (component->GetComponentType())
+            {
+                case ComponentType.Slider:
+                    var candidate = (AtkComponentSlider*)component;
+                    if (candidate->MinValue != 0 || candidate->MaxValue != 5) continue;
+                    if (slider != null) return false;
+                    slider = candidate;
+                    break;
+                case ComponentType.Button:
+                    var button = (AtkComponentButton*)component;
+                    if (button->ButtonTextNode == null || button->ButtonTextNode->NodeText.ToString().Trim() is not ("Confirm" or "Apply"))
+                        continue;
+                    if (apply != null) return false;
+                    apply = button;
+                    var evt = node->AtkEventManager.Event;
+                    for (var j = 0; evt != null && j < 32; ++j, evt = evt->NextEvent)
+                    {
+                        if (evt->State.EventType != AtkEventType.ButtonClick || evt->Listener != &addon->AtkEventListener)
+                            continue;
+                        if (click != null) return false;
+                        click = evt;
+                    }
+                    break;
+            }
+        }
+        return slider != null && apply != null && click != null;
     }
 
     private static string[] ReadChoiceValues(AtkUnitBase* addon)
