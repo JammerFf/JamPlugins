@@ -141,4 +141,21 @@ reloaded.RemoveAt(2);
 Check<Request?>(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled(reloaded), true, "old-trigger"), null);
 Check(RoomMatesRule.LoadEntries([new() { Pattern = "ok", Property = 99 }], null, 0).Count, 0);
 Check(RoomMatesRule.LoadEntries(Enumerable.Repeat(storedRules[0], 40).ToList(), null, 0).Count, RoomMatesRule.MaxRules);
+Check(CommandReference.IsHelpRequest("help"), true);
+Check(CommandReference.IsHelpRequest("  HELP "), true);
+Check(CommandReference.IsHelpRequest("housing help"), false);
+Check(CommandReference.IsHelpRequest("help extra"), false);
+var helpLines = CommandReference.ChatLines().ToArray();
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates");
+Check(helpLines[0], "General");
+Check(helpLines.Contains("Housing"), true);
+Check(helpLines.Contains("Room mates"), true);
+Check(helpLines.Any(line => line.StartsWith("/xivkit help:")), true);
+Check(helpLines.Any(line => line.Contains("/xivkit housing chamber lock")), true);
+foreach (var entry in CommandReference.Sections.SelectMany(section => section.Entries))
+{
+    Check(helpLines.Any(line => line.StartsWith(entry.Command + ":")), true);
+    if (entry.Command != CommandReference.Help)
+        Check(Routes.Parse(entry.Command[CommandReference.Root.Length..]).Route != Route.Help, true);
+}
 Console.WriteLine($"{checks} menu, command, access-preservation, and Room mates checks passed.");

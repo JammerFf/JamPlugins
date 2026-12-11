@@ -17,7 +17,8 @@ Some smol QoL tweaks for our smol indie company game!!
 
 | Command | What it does |
 | --- | --- |
-| /xivkit | Opens the XIVKit window, where you can configure Housing and Room mates. |
+| /xivkit | Opens the XIVKit window, where you can configure Housing and Room mates or open the Commands List tab. |
+| /xivkit help | Prints the grouped command list in your chat. |
 | /xivkit housing | Opens or closes the Housing Remote. On open, it preselects your property if it recognizes it. |
 | /xivkit housing brightness | Opens or closes Interior Settings. Use Apply to save changes. |
 | /xivkit housing chamber | Toggles guest access for your FC private room. |

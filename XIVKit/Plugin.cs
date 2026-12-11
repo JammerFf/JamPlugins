@@ -13,9 +13,8 @@ namespace JTweaks;
 public sealed class Plugin : IDalamudPlugin
 {
     private const string KitName = "Jam's XIVKit";
-    private const string Command = "/xivkit";
+    private const string Command = CommandReference.Root;
     private const string HousingDisabled = "Housing is off. Turn it on in /xivkit.";
-    private const string Help = "/xivkit | /xivkit housing | /xivkit housing brightness | /xivkit housing <chamber|fc|private|apt> [lock|unlock]";
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly ICommandManager commands;
     private readonly IChatGui chat;
@@ -52,7 +51,7 @@ public sealed class Plugin : IDalamudPlugin
         configuration.RoomMatesProperty = 0;
         RefreshRoomMatesRules();
 
-        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel. Use housing to open or close the remote, or housing brightness for interior lighting. Use housing <chamber|fc|private|apt> [lock|unlock] for guest access." }))
+        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel, or use /xivkit help for all commands." }))
         {
             housing.Dispose();
             throw new InvalidOperationException("The /xivkit command is already registered.");
@@ -64,7 +63,18 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenConfigUi += OpenKit;
     }
 
-    private void OnCommand(string _, string input) => Run(Routes.Parse(input));
+    private void OnCommand(string _, string input)
+    {
+        if (CommandReference.IsHelpRequest(input))
+        {
+            Print("Commands");
+            foreach (var line in CommandReference.ChatLines())
+                chat.Print(line);
+            return;
+        }
+
+        Run(Routes.Parse(input));
+    }
 
     private void Run(Request request)
     {
@@ -78,7 +88,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             case Route.Panel: kitOpen = !kitOpen; break;
             case Route.HousingPanel: TogglePanel(); break;
-            case Route.Help: Print(Help); break;
+            case Route.Help: Print(CommandReference.UnknownCommand); break;
             default: housing.Queue(request); break;
         }
     }
@@ -285,45 +295,90 @@ public sealed class Plugin : IDalamudPlugin
         // New ID gives existing installs the larger default instead of restoring the tiny old window.
         if (ImGui.Begin(KitName + "###XIVKitFeatureBrowser", ref kitOpen))
         {
-            ImGui.TextUnformatted("Features");
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            var housingEnabled = configuration.HousingEnabled;
-            if (ImGui.Checkbox("Housing", ref housingEnabled))
+            if (ImGui.BeginTabBar("###XIVKitTabs"))
             {
-                configuration.HousingEnabled = housingEnabled;
-                if (!housingEnabled) panelOpen = false;
-                SaveSettings();
-            }
-            ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-            ImGui.TextDisabled("Guest access and interior brightness shortcuts.");
-            ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
-            ImGui.Spacing();
-            ImGui.Separator();
-            ImGui.Spacing();
-
-            var roomMatesEnabled = configuration.RoomMatesEnabled;
-            if (ImGui.Checkbox("Room mates", ref roomMatesEnabled))
-            {
-                if (roomMatesEnabled && activeRoomMatesRules.Length == 0)
+                if (ImGui.BeginTabItem("Features"))
                 {
-                    OpenRoomMates();
-                    roomMatesStatus = "Add or check at least one rule, then enable Room mates.";
+                    DrawFeatures();
+                    ImGui.EndTabItem();
                 }
-                else
+                if (ImGui.BeginTabItem("Commands List"))
                 {
-                    configuration.RoomMatesEnabled = roomMatesEnabled;
-                    SaveSettings();
+                    DrawCommandsList();
+                    ImGui.EndTabItem();
                 }
+                ImGui.EndTabBar();
             }
-            ImGui.SameLine();
-            if (ImGui.Button("Configure##RoomMates")) OpenRoomMates();
-            ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-            ImGui.TextDisabled("Toggle housing guest access from an incoming tell.");
-            ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
         }
         ImGui.End();
+    }
+
+    private void DrawFeatures()
+    {
+        ImGui.Spacing();
+
+        var housingEnabled = configuration.HousingEnabled;
+        if (ImGui.Checkbox("Housing", ref housingEnabled))
+        {
+            configuration.HousingEnabled = housingEnabled;
+            if (!housingEnabled) panelOpen = false;
+            SaveSettings();
+        }
+        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
+        ImGui.TextDisabled("Guest access and interior brightness shortcuts.");
+        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+
+        var roomMatesEnabled = configuration.RoomMatesEnabled;
+        if (ImGui.Checkbox("Room mates", ref roomMatesEnabled))
+        {
+            if (roomMatesEnabled && activeRoomMatesRules.Length == 0)
+            {
+                OpenRoomMates();
+                roomMatesStatus = "Add or check at least one rule, then enable Room mates.";
+            }
+            else
+            {
+                configuration.RoomMatesEnabled = roomMatesEnabled;
+                SaveSettings();
+            }
+        }
+        ImGui.SameLine();
+        if (ImGui.Button("Configure##RoomMates")) OpenRoomMates();
+        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
+        ImGui.TextDisabled("Toggle housing guest access from an incoming tell.");
+        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+    }
+
+    private static void DrawCommandsList()
+    {
+        ImGui.Spacing();
+        foreach (var section in CommandReference.Sections)
+        {
+            DrawCommandSection(section.Name);
+            foreach (var entry in section.Entries)
+                DrawCommand(entry.Command, entry.Description);
+            if (section.Note is not null)
+                ImGui.TextWrapped(section.Note);
+        }
+    }
+
+    private static void DrawCommandSection(string heading)
+    {
+        ImGui.Spacing();
+        ImGui.TextUnformatted(heading);
+        ImGui.Separator();
+    }
+
+    private static void DrawCommand(string command, string description)
+    {
+        ImGui.TextWrapped(command);
+        ImGui.Indent();
+        ImGui.TextWrapped(description);
+        ImGui.Unindent();
+        ImGui.Spacing();
     }
 
     private void TogglePanel()
