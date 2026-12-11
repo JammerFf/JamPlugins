@@ -22,7 +22,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
     private readonly IPlayerState player;
     private readonly ICondition conditions;
     private readonly Action<string> say;
-    private readonly Func<bool> enabled;
+    private readonly Func<Request, bool> enabled;
     private readonly CancellationTokenSource stop = new();
     private Navigation? pending;
     private uint? housingCommand;
@@ -32,7 +32,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
         string[]? Previous = null, nint ConfigAddress = 0, uint ConfigMask = 0);
 
     internal HousingShortcut(IFramework framework, IGameGui gui, IClientState client, IDataManager data,
-        IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, Func<bool> enabled, Action<string> say)
+        IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, Func<Request, bool> enabled, Action<string> say)
     {
         this.framework = framework;
         this.gui = gui;
@@ -94,7 +94,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
 
     private void Begin(Request request)
     {
-        if (!enabled()) return;
+        if (!enabled(request)) return;
         if (!client.IsLoggedIn) { say("Log in first."); return; }
 
         if (request.Route == Route.Brightness)
@@ -168,7 +168,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
 
     private void OnUpdate(IFramework _)
     {
-        if (!enabled()) { pending = null; return; }
+        if (pending is { } current && !enabled(current.Request)) { pending = null; return; }
         if (pending != null) Guard(Advance);
     }
 
@@ -307,7 +307,7 @@ internal sealed unsafe class HousingShortcut : IDisposable
         Guard(() =>
         {
             var nav = pending;
-            if (!enabled() || nav == null || nav.Step != Step.AccessDialog || nav.ConfigAddress != 0 ||
+            if (nav == null || !enabled(nav.Request) || nav.Step != Step.AccessDialog || nav.ConfigAddress != 0 ||
                 client.TerritoryType != nav.Territory || Environment.TickCount64 >= nav.Deadline ||
                 args is not AddonSetupArgs setup) return;
 

@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../XIVKit/Housing/RoomMatesRule.cs" Link="RoomMatesRule.cs" />
     <Compile Include="../XIVKit/Housing/Routes.cs" Link="Routes.cs" />
   </ItemGroup>
 </Project>

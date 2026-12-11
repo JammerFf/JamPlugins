@@ -1,7 +1,9 @@
 using System.Numerics;
 using Dalamud.Configuration;
 using Dalamud.Bindings.ImGui;
+using Dalamud.Game.Chat;
 using Dalamud.Game.Command;
+using Dalamud.Game.Text;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using JTweaks.Housing;
@@ -24,6 +26,14 @@ public sealed class Plugin : IDalamudPlugin
     private bool panelOpen;
     private int selected;
     private bool pickPropertyOnOpen;
+    private bool roomMatesOpen;
+    private string roomMatesPattern = "";
+    private int roomMatesProperty;
+    private readonly List<RoomMatesEntry> roomMatesEntries;
+    private volatile RoomMatesRule[] activeRoomMatesRules = [];
+    private int roomMatesEditIndex = -1;
+    private int roomMatesDeleteIndex = -1;
+    private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
         IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions)
@@ -34,7 +44,13 @@ public sealed class Plugin : IDalamudPlugin
         this.log = log;
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
-            () => configuration.HousingEnabled, Print);
+            request => request.TellTriggered ? configuration.RoomMatesEnabled : configuration.HousingEnabled, Print);
+        roomMatesEntries = RoomMatesRule.LoadEntries(configuration.RoomMatesRules,
+            configuration.RoomMatesPattern, configuration.RoomMatesProperty);
+        configuration.RoomMatesRules = roomMatesEntries;
+        configuration.RoomMatesPattern = "";
+        configuration.RoomMatesProperty = 0;
+        RefreshRoomMatesRules();
 
         if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel. Use housing to open or close the remote, or housing brightness for interior lighting. Use housing <chamber|fc|private|apt> [lock|unlock] for guest access." }))
         {
@@ -42,6 +58,7 @@ public sealed class Plugin : IDalamudPlugin
             throw new InvalidOperationException("The /xivkit command is already registered.");
         }
 
+        chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
         pluginInterface.UiBuilder.OpenConfigUi += OpenKit;
@@ -63,6 +80,192 @@ public sealed class Plugin : IDalamudPlugin
             case Route.HousingPanel: TogglePanel(); break;
             case Route.Help: Print(Help); break;
             default: housing.Queue(request); break;
+        }
+    }
+
+    private void OnRoomMatesTell(IHandleableChatMessage message)
+    {
+        if (!configuration.RoomMatesEnabled || message.LogKind != XivChatType.TellIncoming)
+            return;
+
+        if (RoomMatesRule.FirstMatch(activeRoomMatesRules, true, message.OriginalMessage.ExtractText()) is { } request)
+            housing.Queue(request);
+    }
+
+    private bool SaveSettings()
+    {
+        try
+        {
+            pluginInterface.SavePluginConfig(configuration);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            log.Warning(ex, "Couldn't save the XIVKit feature setting.");
+            Print("The change applies for this session, but couldn't be saved.");
+            return false;
+        }
+    }
+
+    private void RefreshRoomMatesRules() => activeRoomMatesRules = RoomMatesRule.CompileEnabled(roomMatesEntries);
+
+    private void SaveRoomMatesRules()
+    {
+        RefreshRoomMatesRules();
+        roomMatesStatus = SaveSettings() ? "" : "Applied for this session only.";
+    }
+
+    private void ResetRoomMatesEditor()
+    {
+        roomMatesEditIndex = -1;
+        roomMatesPattern = "";
+        roomMatesProperty = 0;
+        roomMatesStatus = "";
+    }
+
+    private void OpenRoomMates()
+    {
+        if (!roomMatesOpen)
+            ResetRoomMatesEditor();
+        roomMatesOpen = true;
+    }
+
+    private void DrawRoomMates()
+    {
+        if (!roomMatesOpen) return;
+
+        var scale = Math.Max(0.75f, ImGui.GetFontSize() / 14f);
+        ImGui.SetNextWindowSize(new Vector2(665, 370) * scale, ImGuiCond.FirstUseEver);
+        ImGui.SetNextWindowSizeConstraints(new Vector2(490, 250) * scale, new Vector2(float.MaxValue, float.MaxValue));
+        if (ImGui.Begin("Room mates###XIVKitRoomMatesRules", ref roomMatesOpen))
+        {
+            ImGui.TextWrapped("Incoming tells only. If more than one enabled rule matches, only the first one runs.");
+            ImGui.TextWrapped("Anyone whose tell matches can trigger a rule. Share your trigger only with people you trust.");
+            if (!configuration.RoomMatesEnabled)
+                ImGui.TextDisabled("Off. Enable Room mates in /xivkit when ready.");
+            ImGui.Spacing();
+
+            if (roomMatesEntries.Count == 0)
+                ImGui.TextDisabled("No rules yet. Add one below.");
+            else
+                DrawRoomMatesTable(scale);
+
+            ImGui.Spacing();
+            ImGui.TextUnformatted(roomMatesEditIndex >= 0 ? $"Edit rule {roomMatesEditIndex + 1}" : "New rule");
+            ImGui.InputText("Trigger (regex)", ref roomMatesPattern, RoomMatesRule.MaxPatternLength + 1);
+            ImGui.TextDisabled("Use ^ and $ for an exact match.");
+            ImGui.Combo("Command", ref roomMatesProperty,
+                "/xivkit housing chamber\0/xivkit housing fc\0/xivkit housing private\0/xivkit housing apt\0");
+            var editing = roomMatesEditIndex >= 0;
+            var atLimit = !editing && roomMatesEntries.Count >= RoomMatesRule.MaxRules;
+            ImGui.BeginDisabled(atLimit);
+            if (ImGui.Button(editing ? "Save changes" : "Add rule"))
+            {
+                if (RoomMatesRule.Create(roomMatesPattern, (Property)roomMatesProperty) is null)
+                    roomMatesStatus = "Enter a valid, non-empty regex. No rules were changed.";
+                else
+                {
+                    if (editing)
+                        roomMatesEntries[roomMatesEditIndex] = roomMatesEntries[roomMatesEditIndex] with
+                            { Pattern = roomMatesPattern, Property = roomMatesProperty };
+                    else
+                        roomMatesEntries.Add(new() { Pattern = roomMatesPattern, Property = roomMatesProperty });
+                    ResetRoomMatesEditor();
+                    SaveRoomMatesRules();
+                }
+            }
+            ImGui.EndDisabled();
+            if (editing)
+            {
+                ImGui.SameLine();
+                if (ImGui.Button("Cancel")) ResetRoomMatesEditor();
+            }
+            if (atLimit)
+                ImGui.TextDisabled($"Maximum of {RoomMatesRule.MaxRules} rules.");
+            if (!string.IsNullOrEmpty(roomMatesStatus))
+                ImGui.TextWrapped(roomMatesStatus);
+
+            if (ImGui.BeginPopupModal("Delete rule?###XIVKitRoomMatesDelete", ImGuiWindowFlags.AlwaysAutoResize))
+            {
+                ImGui.TextUnformatted("Remove this saved Room mates rule?");
+                if (ImGui.Button("Delete"))
+                {
+                    var removed = roomMatesDeleteIndex;
+                    if (removed >= 0 && removed < roomMatesEntries.Count)
+                    {
+                        roomMatesEntries.RemoveAt(removed);
+                        if (roomMatesEditIndex == removed) ResetRoomMatesEditor();
+                        else if (roomMatesEditIndex > removed) roomMatesEditIndex--;
+                        SaveRoomMatesRules();
+                    }
+                    roomMatesDeleteIndex = -1;
+                    ImGui.CloseCurrentPopup();
+                }
+                ImGui.SameLine();
+                if (ImGui.Button("Cancel"))
+                {
+                    roomMatesDeleteIndex = -1;
+                    ImGui.CloseCurrentPopup();
+                }
+                ImGui.EndPopup();
+            }
+        }
+        ImGui.End();
+    }
+
+    private void DrawRoomMatesTable(float scale)
+    {
+        var height = ImGui.GetFrameHeightWithSpacing() * (Math.Min(roomMatesEntries.Count, 5) + 1) + 4 * scale;
+        if (!ImGui.BeginTable("###RoomMatesRules", 4,
+            ImGuiTableFlags.RowBg | ImGuiTableFlags.BordersInnerV | ImGuiTableFlags.ScrollY,
+            new Vector2(0, height))) return;
+
+        ImGui.TableSetupColumn("On", ImGuiTableColumnFlags.WidthFixed, 32 * scale);
+        ImGui.TableSetupColumn("Trigger (regex)", ImGuiTableColumnFlags.WidthStretch, 1f);
+        ImGui.TableSetupColumn("Command", ImGuiTableColumnFlags.WidthStretch, 1.15f);
+        ImGui.TableSetupColumn("Actions", ImGuiTableColumnFlags.WidthFixed, 106 * scale);
+        ImGui.TableSetupScrollFreeze(0, 1);
+        ImGui.TableHeadersRow();
+        var deleteIndex = -1;
+
+        for (var index = 0; index < roomMatesEntries.Count; index++)
+        {
+            var entry = roomMatesEntries[index];
+            ImGui.PushID(index);
+            ImGui.TableNextRow();
+            ImGui.TableNextColumn();
+            var enabled = entry.Enabled;
+            if (ImGui.Checkbox("##Enabled", ref enabled))
+            {
+                roomMatesEntries[index] = entry with { Enabled = enabled };
+                SaveRoomMatesRules();
+            }
+            ImGui.TableNextColumn();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(entry.Pattern);
+            if (ImGui.IsItemHovered())
+                ImGui.SetTooltip(entry.Pattern);
+            ImGui.TableNextColumn();
+            ImGui.AlignTextToFramePadding();
+            ImGui.TextUnformatted(RoomMatesRule.Command((Property)entry.Property));
+            ImGui.TableNextColumn();
+            if (ImGui.SmallButton("Edit"))
+            {
+                roomMatesEditIndex = index;
+                roomMatesPattern = entry.Pattern;
+                roomMatesProperty = entry.Property;
+                roomMatesStatus = "";
+            }
+            ImGui.SameLine();
+            if (ImGui.SmallButton("Delete")) deleteIndex = index;
+            ImGui.PopID();
+        }
+        ImGui.EndTable();
+
+        if (deleteIndex >= 0)
+        {
+            roomMatesDeleteIndex = deleteIndex;
+            ImGui.OpenPopup("Delete rule?###XIVKitRoomMatesDelete");
         }
     }
 
@@ -91,18 +294,34 @@ public sealed class Plugin : IDalamudPlugin
             {
                 configuration.HousingEnabled = housingEnabled;
                 if (!housingEnabled) panelOpen = false;
-                try { pluginInterface.SavePluginConfig(configuration); }
-                catch (Exception ex)
-                {
-                    log.Warning(ex, "Couldn't save the XIVKit feature setting.");
-                    Print("The change applies for this session, but couldn't be saved.");
-                }
+                SaveSettings();
             }
             ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
             ImGui.TextDisabled("Guest access and interior brightness shortcuts.");
             ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
             ImGui.Spacing();
             ImGui.Separator();
+            ImGui.Spacing();
+
+            var roomMatesEnabled = configuration.RoomMatesEnabled;
+            if (ImGui.Checkbox("Room mates", ref roomMatesEnabled))
+            {
+                if (roomMatesEnabled && activeRoomMatesRules.Length == 0)
+                {
+                    OpenRoomMates();
+                    roomMatesStatus = "Add or check at least one rule, then enable Room mates.";
+                }
+                else
+                {
+                    configuration.RoomMatesEnabled = roomMatesEnabled;
+                    SaveSettings();
+                }
+            }
+            ImGui.SameLine();
+            if (ImGui.Button("Configure##RoomMates")) OpenRoomMates();
+            ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
+            ImGui.TextDisabled("Toggle housing guest access from an incoming tell.");
+            ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
         }
         ImGui.End();
     }
@@ -116,6 +335,7 @@ public sealed class Plugin : IDalamudPlugin
     private void Draw()
     {
         DrawKit();
+        DrawRoomMates();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -145,6 +365,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.OpenConfigUi -= OpenKit;
         pluginInterface.UiBuilder.OpenMainUi -= OpenKit;
         pluginInterface.UiBuilder.Draw -= Draw;
+        chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
         housing.Dispose();
     }
@@ -154,4 +375,9 @@ public sealed class KitConfiguration : IPluginConfiguration
 {
     public int Version { get; set; }
     public bool HousingEnabled { get; set; } = true;
+    public bool RoomMatesEnabled { get; set; }
+    public List<RoomMatesEntry>? RoomMatesRules { get; set; }
+    // Read the single-rule preview's configuration on first load after updating.
+    public string RoomMatesPattern { get; set; } = "";
+    public int RoomMatesProperty { get; set; }
 }

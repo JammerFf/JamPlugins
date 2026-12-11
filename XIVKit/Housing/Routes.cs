@@ -5,7 +5,7 @@ internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
 
-internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default);
+internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default, bool TellTriggered = false);
 
 internal readonly record struct PropertyLocation(ushort World, ushort District, byte Unit, byte Ward, short Room)
 {
