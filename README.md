@@ -13,7 +13,7 @@ Some smol QoL tweaks for our smol indie company game!!
 
        https://raw.githubusercontent.com/JammerFf/JamPlugins/main/repo.json
 
-3. Open /xlplugins, search for **Jam's XIVKit**, and click **Install**.
+3. Open /xlplugins and install **Jam's XIVKit**, **Fishies**, or [**Jam's Messenger**](https://github.com/JammerFf/JamMessenger). One feed lists all three.
 
 ## Commands
 

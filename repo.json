@@ -35,5 +35,21 @@
     "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/XIVKit-0.1.20.zip",
     "LastUpdate": "1797030805",
     "Changelog": "Added an optional quiet mode for matching shared-trigger tells in Room mates. Ordinary tells and XIV Instant Messenger notifications are unchanged."
+  },
+  {
+    "Author": "NightmareXIV, JammerFf",
+    "Name": "Jam's Messenger",
+    "InternalName": "JamMessenger",
+    "AssemblyVersion": "0.1.3.0",
+    "Punchline": "A little messenger with quiet Room mates tells.",
+    "Description": "An unofficial fork of XIV Instant Messenger by NightmareXIV, with optional quiet notifications for shared Room mates trigger tells. Open or close with /jamchat.",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "RepoUrl": "https://github.com/JammerFf/JamMessenger",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.3.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.3.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.3.zip",
+    "LastUpdate": "1797041381",
+    "Changelog": "First public release. Adds optional quiet handling for shared Room mates tells, with a separate hide-from-history toggle."
   }
 ]
