@@ -40,17 +40,17 @@
     "Author": "NightmareXIV, JammerFf",
     "Name": "Jam's Messenger",
     "InternalName": "JamMessenger",
-    "AssemblyVersion": "0.1.4.0",
+    "AssemblyVersion": "0.1.5.0",
     "Punchline": "Jam's version of XIV messenger with room mates compatibility!!",
     "IconUrl": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/images/jam-messenger-icon.png",
     "Description": "An unofficial fork of XIV Instant Messenger by NightmareXIV, with optional quiet notifications for shared Room mates trigger tells. Open or close with /jamchat.",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "RepoUrl": "https://github.com/JammerFf/JamMessenger",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.4.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.4.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.4.zip",
-    "LastUpdate": "1797043298",
-    "Changelog": "Adds an opt-in import button for stock XIM preferences. Chat history and quiet trigger words are not imported."
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.5.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.5.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.5.zip",
+    "LastUpdate": "1797043617",
+    "Changelog": "Adds a separate opt-in import for saved XIM direct-message history. Original XIM and Jam Messenger logs are unchanged."
   }
 ]
