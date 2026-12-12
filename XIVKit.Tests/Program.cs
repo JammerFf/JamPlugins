@@ -282,4 +282,20 @@ Check(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled([sharedEntry with { 
 var regexFirst = RoomMatesRule.CompileEnabled([new() { Pattern = "TestPear", Property = (int)Property.Apartment }, sharedEntry]);
 Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.HideOriginal, false);
 Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.Request, apartmentToggle);
+var remoteWord = sharedSource with { Trigger = "RemoteDoor" };
+foreach (var level in Enumerable.Range(0, 6))
+{
+    var word = TriggerFamily.ForLevel(sharedEntry.Pattern, level)!;
+    var outgoing = TriggerFamily.ForLevel(remoteWord.Trigger, level)!;
+    Check(RoomMatesRule.ShouldQuietOutgoing(true, sharedRules, remoteWord, word), true);
+    Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord, outgoing), true);
+    Check(RoomMatesRule.ShouldQuietOutgoing(false, sharedRules, remoteWord, outgoing), false);
+    Check(RoomMatesRule.FirstMatch(sharedRules, false, word, true), null);
+}
+foreach (var nonmatch in new[] { "remotedoor", "RemoteDoor0", "RemoteDoor6", "RemoteDoor22", "RemoteDoor3 ", "Hello RemoteDoor", "RemoteDoor please", "regular DM" })
+    Check(RoomMatesRule.ShouldQuietOutgoing(true, sharedRules, remoteWord, nonmatch), false);
+Check(RoomMatesRule.ShouldQuietOutgoing(true, [RoomMatesRule.Create(".*", Property.Chamber)!], null, "regular DM"), false);
+Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord with { Recipient = "bad" }, "RemoteDoor"), false);
+Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord with { Trigger = ".*" }, "RemoteDoor"), false);
+Check(RoomMatesRule.ShouldQuietOutgoing(true, [], null, "RemoteDoor"), false);
 Console.WriteLine($"{checks} menu, command, access-preservation, Room mates, and Guest Remote checks passed.");

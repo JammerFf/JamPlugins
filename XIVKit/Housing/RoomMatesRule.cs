@@ -51,6 +51,20 @@ internal sealed class RoomMatesRule
         }
         return null;
     }
+    // Outgoing confirms are a display event only: never run a room action or evaluate a regex here.
+    internal static bool ShouldQuietOutgoing(bool quietEnabled, IReadOnlyList<RoomMatesRule> receivingRules,
+        GuestTell? sharedRemote, string text)
+    {
+        if (!quietEnabled || string.IsNullOrEmpty(text)) return false;
+        foreach (var rule in receivingRules)
+            if (rule.triggerWord is { } word && TriggerFamily.Match(word, text) is not null) return true;
+
+        // A friend may use a different shared word than the one in our own receiving rules.
+        return sharedRemote is not null && TriggerFamily.IsWord(sharedRemote.Trigger)
+            && TriggerFamily.Match(sharedRemote.Trigger, text) is not null
+            && GuestTellCommand.TryBuild(sharedRemote, out _, out _);
+    }
+
     private readonly Regex? regex;
     private readonly string? triggerWord;
     private readonly Property property;

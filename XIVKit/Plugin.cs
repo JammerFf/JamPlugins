@@ -100,6 +100,17 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OnRoomMatesTell(IHandleableChatMessage message)
     {
+        if (message.LogKind == XivChatType.TellOutgoing)
+        {
+            if (!configuration.RoomMatesQuietSharedTriggers) return;
+            var receivingRules = configuration.RoomMatesEnabled ? activeRoomMatesRules : [];
+            var remote = configuration.GuestRemoteEnabled && configuration.GuestRemoteUseShared
+                ? configuration.GuestRemoteShared : null;
+            if (RoomMatesRule.ShouldQuietOutgoing(true, receivingRules, remote, message.OriginalMessage.ExtractText()))
+                message.PreventOriginal();
+            return;
+        }
+
         if (!configuration.RoomMatesEnabled || message.LogKind != XivChatType.TellIncoming)
             return;
 
@@ -158,7 +169,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.SetNextWindowSizeConstraints(new Vector2(490, 250) * scale, new Vector2(float.MaxValue, float.MaxValue));
         if (ImGui.Begin("Room mates###XIVKitRoomMatesRules", ref roomMatesOpen))
         {
-            ImGui.TextWrapped("Incoming tells only. If more than one enabled rule matches, only the first one runs.");
+            ImGui.TextWrapped("Only incoming tells run rules. If more than one enabled rule matches, only the first one runs.");
             ImGui.TextWrapped("Anyone whose tell matches can trigger a rule. Share your trigger only with people you trust.");
             var quiet = configuration.RoomMatesQuietSharedTriggers;
             if (ImGui.Checkbox("Quiet shared-trigger tells (preview)", ref quiet))
@@ -167,7 +178,7 @@ public sealed class Plugin : IDalamudPlugin
                 SaveSettings();
             }
             if (ImGui.IsItemHovered())
-                ImGui.SetTooltip("Hides exact shared-trigger tells from game chat. Other plugins can still show them or play their own sounds.");
+                ImGui.SetTooltip("Hides exact shared triggers you receive or send from game chat. Also checks the Guest Remote's shared word. Other plugins can still show tells.");
             if (!configuration.RoomMatesEnabled)
                 ImGui.TextDisabled("Off. Enable Room mates in /xivkit when ready.");
             ImGui.Spacing();

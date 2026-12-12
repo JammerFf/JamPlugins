@@ -42,4 +42,4 @@ For manual setup, leave **Shared trigger** unchecked in Room mates and enter a r
 
 These features start off. Room mates only processes incoming tells, and the first enabled rule that matches wins. Shared words are case-sensitive and aren't tied to a sender, so share them only with people you trust. Guest Remote sends ordinary tells and does not confirm that an action succeeded.
 
-On the receiving side, enable **Quiet shared-trigger tells (preview)** in Room mates to hide exact shared-trigger tells from game chat. It is off by default and does not change ordinary tells, legacy regex rules, or XIV Instant Messenger notifications.
+Enable **Quiet shared-trigger tells (preview)** in Room mates to hide exact incoming and outgoing shared triggers from game chat. Outgoing tells can also match the active Guest Remote shared word. They still send and never run your own Room mates rules. This is off by default and does not change ordinary tells, legacy regex rules, or other messenger plugins.
