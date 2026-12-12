@@ -2,7 +2,7 @@
   "Author": "JammerFf",
   "Name": "Jam's XIVKit",
   "InternalName": "JTweaks",
-  "AssemblyVersion": "0.1.21.0",
+  "AssemblyVersion": "0.1.22.0",
   "Punchline": "Some smol QoL tweaks for our smol indie company game!!",
   "Description": "A small kit of optional quality-of-life features. Housing adds guest access and interior brightness shortcuts. Room mates accepts incoming tell triggers for guest access and brightness. Guest Remote can send those triggers with one click. Open /xivkit to configure features.",
   "ApplicableVersion": "any",
