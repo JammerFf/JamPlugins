@@ -362,9 +362,7 @@ public sealed class Plugin : IDalamudPlugin
             if (!housingEnabled) panelOpen = false;
             SaveSettings();
         }
-        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-        ImGui.TextDisabled("Guest access and interior brightness shortcuts.");
-        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+        DrawFeatureDescription("Guest access and interior brightness shortcuts. (/xivkit housing)");
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
@@ -385,9 +383,7 @@ public sealed class Plugin : IDalamudPlugin
         }
         ImGui.SameLine();
         if (ImGui.Button("Configure##RoomMates")) OpenRoomMates();
-        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-        ImGui.TextDisabled("Toggle guest access or set brightness from an incoming tell.");
-        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+        DrawFeatureDescription("Let others adjust your housing settings");
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
@@ -403,9 +399,17 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.BeginDisabled(!configuration.GuestRemoteEnabled);
         if (ImGui.Button("Open##GuestRemote")) guestRemote.Toggle();
         ImGui.EndDisabled();
-        ImGui.Indent(ImGui.GetFrameHeightWithSpacing());
-        ImGui.TextDisabled("Send saved tell triggers to a friend.");
-        ImGui.Unindent(ImGui.GetFrameHeightWithSpacing());
+        DrawFeatureDescription("Housing remote for adjusting other people's housing settings (/xivkit guest).");
+    }
+
+    private static void DrawFeatureDescription(string description)
+    {
+        var indent = ImGui.GetFrameHeightWithSpacing();
+        ImGui.Indent(indent);
+        ImGui.PushTextWrapPos(0);
+        ImGui.TextDisabled(description);
+        ImGui.PopTextWrapPos();
+        ImGui.Unindent(indent);
     }
 
     private static void DrawCommandsList()
