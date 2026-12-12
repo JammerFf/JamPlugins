@@ -149,7 +149,7 @@ public sealed class Plugin : IDalamudPlugin
         roomMatesEditIndex = -1;
         roomMatesPattern = "";
         roomMatesProperty = 0;
-        roomMatesShared = false;
+        roomMatesShared = true;
         roomMatesStatus = "";
     }
 
@@ -499,10 +499,10 @@ public sealed class KitConfiguration : IPluginConfiguration
     public bool HousingEnabled { get; set; } = true;
     public bool GuestRemoteEnabled { get; set; }
     public Dictionary<GuestButton, GuestTell> GuestRemoteTells { get; set; } = new();
-    public bool GuestRemoteUseShared { get; set; }
+    public bool GuestRemoteUseShared { get; set; } = true;
     public GuestTell? GuestRemoteShared { get; set; }
     public bool RoomMatesEnabled { get; set; }
-    public bool RoomMatesQuietSharedTriggers { get; set; }
+    public bool RoomMatesQuietSharedTriggers { get; set; } = true;
     public List<RoomMatesEntry>? RoomMatesRules { get; set; }
     // Read the single-rule preview's configuration on first load after updating.
     public string RoomMatesPattern { get; set; } = "";
