@@ -13,7 +13,7 @@ Check(Routes.Parse(" Lights "), new Request(Route.Help));
 Check(Routes.Parse("housing"), new Request(Route.HousingPanel));
 Check(Routes.Parse("housing brightness"), new Request(Route.Brightness));
 Check(Routes.Parse("housing brightness 9"), new Request(Route.Help));
-for (var level = 1; level <= 5; ++level)
+for (var level = 0; level <= 5; ++level)
 {
     Check(Routes.Parse($"  Housing BRIGHTNESS {level}  "), new Request(Route.Brightness, BrightnessLevel: level));
     for (var current = 0; current <= 5; ++current)
@@ -22,11 +22,12 @@ for (var level = 1; level <= 5; ++level)
         Check(Routes.BrightnessSliderTarget(current, 5 - current, level), (int?)(5 - level));
     }
 }
-foreach (var bad in new[] { "0", "6", "01", "-1", "+1", "1.5", "2 extra", "５" })
+foreach (var bad in new[] { "6", "00", "01", "-1", "+1", "1.5", "2 extra", "５" })
     Check(Routes.Parse("housing brightness " + bad), new Request(Route.Help));
 Check(Routes.BrightnessSliderTarget(1, 2, 4), null);
 Check(Routes.BrightnessSliderTarget(7, 2, 4), null);
-Check(Routes.BrightnessSliderTarget(1, 1, 0), null);
+Check(Routes.BrightnessSliderTarget(1, 1, -1), null);
+Check(Routes.BrightnessSliderTarget(1, 1, 6), null);
 Check(Routes.Parse("housing chamber"), new Request(Route.Access, Property.Chamber, Intent.Toggle));
 Check(Routes.Parse("  HOUSING fc   LOCK"), new Request(Route.Access, Property.Fc, Intent.Lock));
 Check(Routes.Parse("housing private unlock"), new Request(Route.Access, Property.Private, Intent.Unlock));
@@ -165,6 +166,7 @@ Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);
 Check(helpLines.Any(line => line.StartsWith("/xivkit help:")), true);
+Check(helpLines.Any(line => line.StartsWith("/xivkit housing brightness 0:")), true);
 Check(helpLines.Any(line => line.Contains("/xivkit housing chamber lock")), true);
 foreach (var entry in CommandReference.Sections.SelectMany(section => section.Entries))
 {
@@ -207,13 +209,16 @@ foreach (var property in Enum.GetValues<Property>())
     Check(guestSlots.Add(unlockButton), true);
 }
 Check(guestSlots.Count, 9);
-for (var level = 1; level <= 5; ++level)
+for (var level = 0; level <= 5; ++level)
 {
     var slot = GuestTellCommand.BrightnessButton(level);
     Check(guestSlots.Add(slot), true);
     Check(GuestTellCommand.IsBrightnessPreset(slot), true);
 }
-Check(guestSlots.Count, 14);
+Check(guestSlots.Count, 15);
+Check((int)GuestButton.Brightness1, 9);
+Check((int)GuestButton.Brightness5, 13);
+Check((int)GuestButton.Brightness0, 14);
 Check((int)GuestButton.Brightness, 0);
 Check((int)GuestButton.ApartmentUnlock, 8);
 Check(GuestTellCommand.IsBrightnessPreset(GuestButton.Brightness), false);
@@ -221,6 +226,7 @@ Check(GuestTellCommand.IsBrightnessPreset(GuestButton.ChamberUnlock), false);
 var savedGuestButtons = new Dictionary<GuestButton, GuestTell>
 {
     [GuestButton.Brightness] = guestSetting,
+    [GuestButton.Brightness0] = guestSetting with { Trigger = "Dark lights" },
     [GuestButton.Brightness1] = guestSetting with { Trigger = "Dim lights" },
     [GuestButton.Brightness5] = guestSetting with { Trigger = "Bright lights" },
     [GuestButton.ChamberUnlock] = guestSetting,
@@ -232,6 +238,7 @@ Check(reloadedGuestButtons[GuestButton.ChamberUnlock], guestSetting);
 Check(reloadedGuestButtons[GuestButton.FcLock], savedGuestButtons[GuestButton.FcLock]);
 Check(reloadedGuestButtons.ContainsKey(GuestButton.ChamberLock), false);
 Check(reloadedGuestButtons[GuestButton.Brightness], guestSetting);
+Check(reloadedGuestButtons[GuestButton.Brightness0].Trigger, "Dark lights");
 Check(reloadedGuestButtons[GuestButton.Brightness1].Trigger, "Dim lights");
 Check(reloadedGuestButtons[GuestButton.Brightness5].Trigger, "Bright lights");
 Check(reloadedGuestButtons.ContainsKey(GuestButton.Brightness2), false);
@@ -242,30 +249,31 @@ var sharedEntries = RoomMatesRule.LoadEntries(
     System.Text.Json.JsonSerializer.Deserialize<List<RoomMatesEntry>>(sharedEntriesJson), null, 0);
 Check(sharedEntries.Single(), sharedEntry);
 var sharedRules = RoomMatesRule.CompileEnabled(sharedEntries);
-for (var level = 0; level <= 5; level++)
+for (var level = TriggerFamily.AccessToggle; level <= 5; level++)
 {
     var generated = GuestTellCommand.SharedTell(sharedSource, level);
-    var expected = level == 0 ? sharedEntry.Pattern : sharedEntry.Pattern + level;
+    var expected = level == TriggerFamily.AccessToggle ? sharedEntry.Pattern : sharedEntry.Pattern + level;
     Check(generated?.Trigger, expected);
     Check(GuestTellCommand.TryBuild(generated, out var tell, out _), true);
     Check(tell, $"/tell {sharedSource.Recipient} {expected}");
     Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, true, expected),
-        level == 0 ? new(Route.Access, Property.Private, TellTriggered: true)
+        level == TriggerFamily.AccessToggle ? new(Route.Access, Property.Private, TellTriggered: true)
             : new(Route.Brightness, Property.Private, TellTriggered: true, BrightnessLevel: level));
     Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, false, expected), null);
 }
-foreach (var nonmatch in new[] { "testpear", "TestPear0", "TestPear6", "TestPear10", "xTestPear", "TestPear2 ", "TestPear+2", "TestPear２", "TestPear2x" })
+foreach (var nonmatch in new[] { "testpear", "TestPear00", "TestPear6", "TestPear10", "xTestPear", "TestPear2 ", "TestPear+2", "TestPear２", "TestPear2x" })
     Check<Request?>(RoomMatesRule.FirstMatch(sharedRules, true, nonmatch), null);
 foreach (var invalid in new[] { "", "^TestPear$", "Test Pear", "TestPear3", "/echo", "TestPear\n", new string('A', 49) })
     Check(RoomMatesRule.Create(invalid, Property.Private, shared: true), null);
 Check(TriggerFamily.IsWord("Blue9_Pear"), true);
 Check(GuestTellCommand.SharedTell(sharedSource, 6), null);
+Check(GuestTellCommand.SharedTell(sharedSource, -2), null);
 Check(GuestTellCommand.SharedTell(null, 2), null);
 Check(GuestTellCommand.SharedTell(guestSetting, 2), null);
 Check(RoomMatesRule.CompileEnabled([sharedEntry with { Enabled = false }]).Length, 0);
 Check<Request?>(RoomMatesRule.FirstMatch(RoomMatesRule.CompileEnabled(
     [new() { Pattern = "TestPear", Property = (int)Property.Apartment }, sharedEntry]), true, "TestPear3"), apartmentToggle);
-foreach (var level in Enumerable.Range(0, 6))
+foreach (var level in Enumerable.Range(TriggerFamily.AccessToggle, 7))
 {
     var word = TriggerFamily.ForLevel(sharedEntry.Pattern, level)!;
     var loud = RoomMatesRule.FirstMatch(sharedRules, true, word, false);
@@ -283,7 +291,7 @@ var regexFirst = RoomMatesRule.CompileEnabled([new() { Pattern = "TestPear", Pro
 Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.HideOriginal, false);
 Check(RoomMatesRule.FirstMatch(regexFirst, true, "TestPear3", true)?.Request, apartmentToggle);
 var remoteWord = sharedSource with { Trigger = "RemoteDoor" };
-foreach (var level in Enumerable.Range(0, 6))
+foreach (var level in Enumerable.Range(TriggerFamily.AccessToggle, 7))
 {
     var word = TriggerFamily.ForLevel(sharedEntry.Pattern, level)!;
     var outgoing = TriggerFamily.ForLevel(remoteWord.Trigger, level)!;
@@ -292,7 +300,7 @@ foreach (var level in Enumerable.Range(0, 6))
     Check(RoomMatesRule.ShouldQuietOutgoing(false, sharedRules, remoteWord, outgoing), false);
     Check(RoomMatesRule.FirstMatch(sharedRules, false, word, true), null);
 }
-foreach (var nonmatch in new[] { "remotedoor", "RemoteDoor0", "RemoteDoor6", "RemoteDoor22", "RemoteDoor3 ", "Hello RemoteDoor", "RemoteDoor please", "regular DM" })
+foreach (var nonmatch in new[] { "remotedoor", "RemoteDoor00", "RemoteDoor6", "RemoteDoor22", "RemoteDoor3 ", "Hello RemoteDoor", "RemoteDoor please", "regular DM" })
     Check(RoomMatesRule.ShouldQuietOutgoing(true, sharedRules, remoteWord, nonmatch), false);
 Check(RoomMatesRule.ShouldQuietOutgoing(true, [RoomMatesRule.Create(".*", Property.Chamber)!], null, "regular DM"), false);
 Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord with { Recipient = "bad" }, "RemoteDoor"), false);

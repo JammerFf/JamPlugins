@@ -20,6 +20,7 @@ internal static class CommandReference
         [
             new(Root + " housing", "Open or close the Housing Remote."),
             new(Root + " housing brightness", "Open or close the original Interior Settings menu."),
+            new(Root + " housing brightness 0", "Set the room you are in to brightness 0."),
             new(Root + " housing brightness 1", "Set the room you are in to brightness 1."),
             new(Root + " housing brightness 2", "Set the room you are in to brightness 2."),
             new(Root + " housing brightness 3", "Set the room you are in to brightness 3."),
@@ -32,7 +33,7 @@ internal static class CommandReference
         ],
         "Add lock or unlock to any guest access command to set it directly (e.g. /xivkit housing chamber lock). Toggle is the default."),
         new("Room mates", [],
-            "No separate slash command. Open /xivkit > Features > Room mates > Configure. A regex rule toggles access; a shared trigger also accepts suffixes 1–5 for brightness in the selected property."),
+            "No separate slash command. Open /xivkit > Features > Room mates > Configure. A regex rule toggles access; a shared trigger also accepts suffixes 0–5 for brightness in the selected property."),
         new("Guest Remote",
         [
             new(Root + " guest", "Open or close the Guest Remote without sending a tell."),

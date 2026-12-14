@@ -81,7 +81,7 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
             ImGui.Separator();
             if (shared)
             {
-                DrawSharedButton("Toggle guest access", 0);
+                DrawSharedButton("Toggle guest access", TriggerFamily.AccessToggle);
                 ImGui.TextDisabled("Your friend chooses the property in Room mates.");
             }
             else ImGui.Combo("Property", ref selected, "Select a property\0FC private room\0FC house\0Private house\0Apartment\0");

@@ -14,7 +14,7 @@ internal readonly record struct PropertyLocation(ushort World, ushort District, 
 
 internal static class Routes
 {
-    internal const int FirstBrightnessLevel = 1;
+    internal const int FirstBrightnessLevel = 0;
     internal const int LastBrightnessLevel = 5;
 
     internal static bool IsBrightnessLevel(int level) => level is >= FirstBrightnessLevel and <= LastBrightnessLevel;
@@ -22,9 +22,9 @@ internal static class Routes
     // The game stores the opposite of the displayed brightness in some contexts.
     // Use the current setting and untouched slider to determine direction, or stop.
     internal static int? BrightnessSliderTarget(int currentLevel, int currentSlider, int requestedLevel) =>
-        !IsBrightnessLevel(requestedLevel) || currentLevel is < 0 or > 5 ? null
+        !IsBrightnessLevel(requestedLevel) || !IsBrightnessLevel(currentLevel) ? null
         : currentSlider == currentLevel ? requestedLevel
-        : currentSlider == 5 - currentLevel ? 5 - requestedLevel : null;
+        : currentSlider == LastBrightnessLevel - currentLevel ? LastBrightnessLevel - requestedLevel : null;
 
     internal static Request Parse(string input)
     {

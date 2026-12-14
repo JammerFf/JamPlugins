@@ -90,8 +90,8 @@ internal sealed class RoomMatesRule
             var level = TriggerFamily.Match(word, text);
             return level switch
             {
-                0 => new(Route.Access, property, Intent.Toggle, TellTriggered: true),
-                >= 1 and <= 5 => new(Route.Brightness, property, TellTriggered: true, BrightnessLevel: level),
+                TriggerFamily.AccessToggle => new(Route.Access, property, Intent.Toggle, TellTriggered: true),
+                >= Routes.FirstBrightnessLevel and <= Routes.LastBrightnessLevel => new(Route.Brightness, property, TellTriggered: true, BrightnessLevel: level),
                 _ => null,
             };
         }
@@ -111,6 +111,8 @@ internal sealed class RoomMatesRule
 
 internal static class TriggerFamily
 {
+    // The bare word still toggles guest access. A trailing zero is a brightness preset.
+    internal const int AccessToggle = -1;
     internal const int MaxWordLength = 48;
     internal const string WordHint = "Use one word (letters, numbers, - or _), starting and ending with a letter.";
 
@@ -120,11 +122,11 @@ internal static class TriggerFamily
         && word.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
     internal static string? ForLevel(string? word, int level) =>
-        !IsWord(word) ? null : level == 0 ? word : Routes.IsBrightnessLevel(level) ? word + (char)('0' + level) : null;
+        !IsWord(word) ? null : level == AccessToggle ? word : Routes.IsBrightnessLevel(level) ? word + (char)('0' + level) : null;
 
     internal static int? Match(string word, string text)
     {
-        if (text.Equals(word, StringComparison.Ordinal)) return 0;
+        if (text.Equals(word, StringComparison.Ordinal)) return AccessToggle;
         if (text.Length != word.Length + 1 || !text.StartsWith(word, StringComparison.Ordinal)) return null;
         var level = text[^1] - '0';
         return Routes.IsBrightnessLevel(level) ? level : null;

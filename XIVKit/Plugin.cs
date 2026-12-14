@@ -197,7 +197,7 @@ public sealed class Plugin : IDalamudPlugin
             {
                 ImGui.TextWrapped(TriggerFamily.WordHint);
                 if (TriggerFamily.IsWord(roomMatesPattern))
-                    ImGui.TextWrapped($"{roomMatesPattern} toggles access; {roomMatesPattern}1 to {roomMatesPattern}5 set brightness while you're inside this property.");
+                    ImGui.TextWrapped($"{roomMatesPattern} toggles access; {roomMatesPattern}0 to {roomMatesPattern}5 set brightness while you're inside this property.");
             }
             else ImGui.TextDisabled("Use ^ and $ for an exact match.");
             ImGui.Combo("Property", ref roomMatesProperty, "FC private room\0FC house\0Private house\0Apartment\0");

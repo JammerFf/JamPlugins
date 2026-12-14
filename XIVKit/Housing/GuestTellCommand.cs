@@ -12,6 +12,7 @@ public enum GuestButton
     PrivateLock, PrivateUnlock,
     ApartmentLock, ApartmentUnlock,
     Brightness1, Brightness2, Brightness3, Brightness4, Brightness5,
+    Brightness0, // Appended to preserve saved button IDs.
 }
 
 public sealed record GuestTell
@@ -32,6 +33,7 @@ internal static class GuestTellCommand
 
     internal static GuestButton BrightnessButton(int level) => level switch
     {
+        0 => GuestButton.Brightness0,
         1 => GuestButton.Brightness1,
         2 => GuestButton.Brightness2,
         3 => GuestButton.Brightness3,
@@ -41,7 +43,7 @@ internal static class GuestTellCommand
     };
 
     internal static bool IsBrightnessPreset(GuestButton button) =>
-        button is >= GuestButton.Brightness1 and <= GuestButton.Brightness5;
+        button is >= GuestButton.Brightness1 and <= GuestButton.Brightness0;
 
     internal static (GuestButton Lock, GuestButton Unlock) AccessButtons(Property property) => property switch
     {
