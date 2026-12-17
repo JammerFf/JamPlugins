@@ -1,11 +1,11 @@
 namespace JTweaks.Housing;
 
-internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel }
+internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel }
 internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
 
-internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default, bool TellTriggered = false, int? BrightnessLevel = null);
+internal readonly record struct Request(Route Route, Property Property = default, Intent Intent = default, bool TellTriggered = false, int? BrightnessLevel = null, string? GuestRemoteName = null);
 
 internal readonly record struct PropertyLocation(ushort World, ushort District, byte Unit, byte Ward, short Room)
 {
@@ -28,9 +28,15 @@ internal static class Routes
 
     internal static Request Parse(string input)
     {
-        var words = input.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var words = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return new(Route.Panel);
-        if (words.Length == 1 && words[0] == "guest") return new(Route.GuestPanel);
+        if (words[0].Equals("guest", StringComparison.OrdinalIgnoreCase))
+        {
+            if (words.Length == 1) return new(Route.GuestPanel);
+            return words.Length == 2 && GuestRemoteProfiles.IsName(words[1])
+                ? new(Route.NamedGuestPanel, GuestRemoteName: words[1]) : new(Route.Help);
+        }
+        words = words.Select(word => word.ToLowerInvariant()).ToArray();
         if (words[0] != "housing") return new(Route.Help);
         if (words.Length == 1) return new(Route.HousingPanel);
         if (words[1] == "brightness")
@@ -55,7 +61,7 @@ internal static class Routes
     }
 
     internal static bool CanRun(Route route, bool housingEnabled) =>
-        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel;
+        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel or Route.NamedGuestPanel;
 
     internal static Property? MatchCurrentProperty(PropertyLocation current, ushort originalDistrict,
         IReadOnlyList<(Property Property, PropertyLocation Location)> owned)

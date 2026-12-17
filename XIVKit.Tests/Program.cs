@@ -172,10 +172,15 @@ foreach (var entry in CommandReference.Sections.SelectMany(section => section.En
 {
     Check(helpLines.Any(line => line.StartsWith(entry.Command + ":")), true);
     if (entry.Command != CommandReference.Help)
-        Check(Routes.Parse(entry.Command[CommandReference.Root.Length..]).Route != Route.Help, true);
+        Check(Routes.Parse(entry.Command[CommandReference.Root.Length..].Replace("<name>", "Sample-Door")).Route != Route.Help, true);
 }
 Check(Routes.Parse(" GUEST "), new Request(Route.GuestPanel));
-Check(Routes.Parse("guest send"), new Request(Route.Help));
+Check(Routes.Parse("guest send"), new Request(Route.NamedGuestPanel, GuestRemoteName: "send"));
+Check(Routes.Parse("GuEsT   Sample-Door"), new Request(Route.NamedGuestPanel, GuestRemoteName: "Sample-Door"));
+Check(Routes.Parse("guest \"Sample-Door\""), new Request(Route.Help));
+Check(Routes.Parse("guest Sample Door"), new Request(Route.Help));
+Check(Routes.Parse("guest /tell"), new Request(Route.Help));
+Check(Routes.CanRun(Route.NamedGuestPanel, false), true);
 Check(Routes.CanRun(Route.GuestPanel, false), true);
 Check(helpLines.Any(line => line.StartsWith("/xivkit guest:")), true);
 
@@ -306,4 +311,63 @@ Check(RoomMatesRule.ShouldQuietOutgoing(true, [RoomMatesRule.Create(".*", Proper
 Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord with { Recipient = "bad" }, "RemoteDoor"), false);
 Check(RoomMatesRule.ShouldQuietOutgoing(true, [], remoteWord with { Trigger = ".*" }, "RemoteDoor"), false);
 Check(RoomMatesRule.ShouldQuietOutgoing(true, [], null, "RemoteDoor"), false);
+
+var migrated = GuestRemoteProfiles.Load(null, savedGuestButtons, true, remoteWord);
+Check(migrated.Count, 1);
+Check(migrated[0].Name, "RemoteDoor");
+Check(migrated[0].Shared, remoteWord);
+Check(migrated[0].UseShared, true);
+foreach (var (slot, tell) in savedGuestButtons)
+    Check(migrated[0].Tells[slot], tell);
+Check(ReferenceEquals(migrated[0].Tells, savedGuestButtons), false);
+Check(GuestRemoteProfiles.Load(null, savedGuestButtons, false, remoteWord)[0].Name, "Default");
+Check(GuestRemoteProfiles.Load(null, savedGuestButtons, false, remoteWord)[0].UseShared, false);
+Check(GuestRemoteProfiles.Load(null, savedGuestButtons, false, remoteWord)[0].Shared, remoteWord);
+Check(GuestRemoteProfiles.Load(null, null, true, null).Count, 0);
+Check(GuestRemoteProfiles.Load([], savedGuestButtons, true, remoteWord).Count, 0);
+
+var second = new GuestRemoteProfile { Name = "Second_Door", Shared = remoteWord with { Trigger = "SampleGate" } };
+Check(GuestRemoteProfiles.NameAvailable(migrated, "remotedoor"), false);
+Check(GuestRemoteProfiles.NameAvailable(migrated, "REMOTEDOOR", migrated[0]), true);
+Check(GuestRemoteProfiles.NameAvailable(migrated, "Second_Door"), true);
+foreach (var badName in new[] { "", "a b", "a\tb", "a/b", "-door", "door##", "door\n", "\"door\"", new string('a', 49) })
+    Check(GuestRemoteProfiles.IsName(badName), false);
+Check(GuestRemoteProfiles.IsName(new string('a', 48)), true);
+migrated.Add(second);
+Check(GuestRemoteProfiles.Find(migrated, "second_door"), second);
+Check(GuestRemoteProfiles.Find(migrated, "Second"), null);
+Check(second.Tells.Count, 0);
+second.Tells[GuestButton.Brightness0] = guestSetting with { Trigger = "Second dark" };
+Check(migrated[0].Tells[GuestButton.Brightness0], savedGuestButtons[GuestButton.Brightness0]);
+second.Name = "SideDoor";
+Check(GuestRemoteProfiles.Find(migrated, "Second_Door"), null);
+Check(GuestRemoteProfiles.Find(migrated, "sidedoor"), second);
+Check(second.Shared?.Trigger, "SampleGate");
+var profileJson = System.Text.Json.JsonSerializer.Serialize(migrated);
+var restored = GuestRemoteProfiles.Load(
+    System.Text.Json.JsonSerializer.Deserialize<List<GuestRemoteProfile>>(profileJson), savedGuestButtons, false, remoteWord);
+Check(restored.Count, 2);
+Check(restored[1].Name, "SideDoor");
+Check(restored[1].Tells[GuestButton.Brightness0].Trigger, "Second dark");
+Check(restored[0].Tells[GuestButton.Brightness0], savedGuestButtons[GuestButton.Brightness0]);
+Check(restored[1].Shared?.Trigger, "SampleGate");
+Check(restored[0].Shared, remoteWord);
+var remoteSnapshot = GuestRemoteProfiles.SharedTells(restored);
+Check(remoteSnapshot.Length, 2);
+foreach (var level in Enumerable.Range(TriggerFamily.AccessToggle, 7))
+{
+    Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], remoteSnapshot,
+        TriggerFamily.ForLevel("RemoteDoor", level)!), true);
+    Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], remoteSnapshot,
+        TriggerFamily.ForLevel("SampleGate", level)!), true);
+}
+Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], remoteSnapshot, "SideDoor"), false);
+Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], remoteSnapshot, "SampleGate please"), false);
+Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], remoteSnapshot, "samplegate0"), false);
+Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(false, [], remoteSnapshot, "SampleGate0"), false);
+restored[1].UseShared = false;
+Check(GuestRemoteProfiles.SharedTells(restored).Length, 1);
+Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], GuestRemoteProfiles.SharedTells(restored), "SampleGate0"), false);
+restored.RemoveAt(0);
+Check(GuestRemoteProfiles.SharedTells(restored).Length, 0);
 Console.WriteLine($"{checks} menu, command, access-preservation, Room mates, and Guest Remote checks passed.");

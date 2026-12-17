@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Plugin.Services;
@@ -7,8 +6,9 @@ using FFXIVClientStructs.FFXIV.Client.UI;
 
 namespace JTweaks.Housing;
 
-internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramework framework,
-    IPlayerState player, Func<bool> saveSettings, Action<string> print)
+internal sealed class GuestRemoteWindow(GuestRemoteProfile profile, int windowId,
+    IFramework framework, IPlayerState player, Func<bool> saveSettings, Func<bool> canSend,
+    Func<bool> tryStartSend)
 {
     private bool open;
     private bool disposed;
@@ -21,19 +21,12 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
     private string recipient = "";
     private string trigger = "";
     private string status = "";
-    private long? lastClick;
+    private bool focus;
 
-    internal void Toggle()
+    internal void Show()
     {
-        if (!configuration.GuestRemoteEnabled)
-        {
-            print("Guest Remote is off. Turn it on in /xivkit.");
-            return;
-        }
-        open = !open;
-        editing = null;
-        editingShared = false;
-        status = "";
+        open = true;
+        focus = true;
     }
 
     internal void Hide()
@@ -52,17 +45,22 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
 
     internal void Draw()
     {
-        if (!configuration.GuestRemoteEnabled || !open) return;
+        if (!open) return;
 
         var scale = Math.Max(0.75f, ImGui.GetFontSize() / 14f);
         ImGui.SetNextWindowSize(new Vector2(560, 285) * scale, ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(415, 205) * scale, new Vector2(float.MaxValue, float.MaxValue));
-        if (ImGui.Begin("Guest Remote###XIVKitGuestRemote", ref open))
+        if (focus)
         {
-            var shared = configuration.GuestRemoteUseShared;
+            ImGui.SetNextWindowFocus();
+            focus = false;
+        }
+        if (ImGui.Begin($"{profile.Name} | Guest Remote###XIVKitGuestRemote{windowId}", ref open))
+        {
+            var shared = profile.UseShared;
             if (ImGui.Checkbox("Use one shared trigger", ref shared))
             {
-                configuration.GuestRemoteUseShared = shared;
+                profile.UseShared = shared;
                 editing = null;
                 editingShared = false;
                 status = saveSettings() ? "" : "Mode changed for this session only.";
@@ -104,11 +102,12 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
             }
         }
         ImGui.End();
+        if (!open) Hide();
     }
 
     private void DrawSharedSetup()
     {
-        var saved = configuration.GuestRemoteShared;
+        var saved = profile.Shared;
         ImGui.TextUnformatted(saved is null ? "No shared trigger set." : $"Send to {saved.Recipient} using {saved.Trigger}");
         ImGui.SameLine();
         if (ImGui.SmallButton("Edit shared setup")) OpenSharedEditor();
@@ -118,8 +117,8 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
     {
         if (editingShared) return;
         editingShared = true;
-        sharedRecipient = configuration.GuestRemoteShared?.Recipient ?? "";
-        sharedWord = configuration.GuestRemoteShared?.Trigger ?? "";
+        sharedRecipient = profile.Shared?.Recipient ?? "";
+        sharedWord = profile.Shared?.Trigger ?? "";
         status = "";
     }
 
@@ -138,7 +137,7 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
             else if (!GuestTellCommand.TryBuild(last, out _, out var error)) status = error;
             else
             {
-                configuration.GuestRemoteShared = setting;
+                profile.Shared = setting;
                 editingShared = false;
                 status = saveSettings() ? "Shared setup saved. No tell was sent." : "Setup changed for this session only.";
             }
@@ -150,7 +149,7 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
     private void DrawSharedButton(string label, int level)
     {
         ImGui.PushID(100 + level);
-        var setting = GuestTellCommand.SharedTell(configuration.GuestRemoteShared, level);
+        var setting = GuestTellCommand.SharedTell(profile.Shared, level);
         var available = GuestTellCommand.TryBuild(setting, out _, out _);
         if (!available) ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
         var activated = ImGui.Button(label);
@@ -171,7 +170,7 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
     private void DrawButton(string label, GuestButton button)
     {
         ImGui.PushID((int)button);
-        var saved = configuration.GuestRemoteTells.GetValueOrDefault(button);
+        var saved = profile.Tells.GetValueOrDefault(button);
         var configured = GuestTellCommand.TryBuild(saved, out _, out _);
         // Keep unconfigured buttons interactive for right-click, but never send from them.
         if (!configured) ImGui.PushStyleColor(ImGuiCol.Text, ImGui.GetStyle().Colors[(int)ImGuiCol.TextDisabled]);
@@ -207,8 +206,8 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
         ImGui.TextWrapped(brightness
             ? $"Configure: Brightness {editLabel}"
             : $"Configure: {editLabel} ({Routes.PropertyName(PropertyFor(button))})");
-        if (brightness && !configuration.GuestRemoteTells.ContainsKey(button)
-            && configuration.GuestRemoteTells.GetValueOrDefault(GuestButton.Brightness) is { } previous
+        if (brightness && !profile.Tells.ContainsKey(button)
+            && profile.Tells.GetValueOrDefault(GuestButton.Brightness) is { } previous
             && ImGui.SmallButton("Copy old brightness setup"))
         {
             recipient = previous.Recipient;
@@ -224,19 +223,19 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
                 status = error;
             else
             {
-                configuration.GuestRemoteTells[button] = setting;
+                profile.Tells[button] = setting;
                 editing = null;
                 status = saveSettings() ? "Button saved. No tell was sent." : "Button changed for this session only.";
             }
         }
         ImGui.SameLine();
         if (ImGui.Button("Cancel")) { editing = null; status = ""; }
-        if (editing is not null && configuration.GuestRemoteTells.ContainsKey(button))
+        if (editing is not null && profile.Tells.ContainsKey(button))
         {
             ImGui.SameLine();
             if (ImGui.Button("Clear"))
             {
-                configuration.GuestRemoteTells.Remove(button);
+                profile.Tells.Remove(button);
                 editing = null;
                 status = saveSettings() ? "Button cleared." : "Button cleared for this session only.";
             }
@@ -259,18 +258,17 @@ internal sealed class GuestRemoteWindow(KitConfiguration configuration, IFramewo
             status = error;
             return;
         }
-        if (lastClick is { } previous && Stopwatch.GetElapsedTime(previous).TotalSeconds < 2)
+        if (!tryStartSend())
         {
             status = "Wait a moment before sending another tell.";
             return;
         }
-        lastClick = Stopwatch.GetTimestamp();
         _ = framework.RunOnTick(() => SubmitTell(command));
     }
 
     private unsafe void SubmitTell(string command)
     {
-        if (disposed || !configuration.GuestRemoteEnabled) return;
+        if (disposed || !canSend()) return;
         if (!player.IsLoaded)
         {
             status = "Log in to a character before sending a tell.";

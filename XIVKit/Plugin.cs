@@ -19,7 +19,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ICommandManager commands;
     private readonly IChatGui chat;
     private readonly HousingShortcut housing;
-    private readonly GuestRemoteWindow guestRemote;
+    private readonly GuestRemotesWindow guestRemotes;
+    private readonly List<GuestRemoteProfile> guestRemoteProfiles;
+    private volatile GuestTell[] activeSharedGuestTells = [];
     private readonly KitConfiguration configuration;
     private readonly IPluginLog log;
     private bool kitOpen;
@@ -44,8 +46,15 @@ public sealed class Plugin : IDalamudPlugin
         this.chat = chat;
         this.log = log;
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
-        configuration.GuestRemoteTells ??= new();
-        guestRemote = new(configuration, framework, player, SaveSettings, Print);
+        guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
+            configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
+        configuration.GuestRemotes = guestRemoteProfiles;
+        // The profiles own these settings now. Do not retain a stale copy after a remote is deleted.
+        configuration.GuestRemoteTells = new();
+        configuration.GuestRemoteShared = null;
+        configuration.GuestRemoteUseShared = true;
+        RefreshGuestRemotes();
+        guestRemotes = new(configuration, guestRemoteProfiles, framework, player, SaveGuestRemotes, Print);
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
             request => request.TellTriggered ? configuration.RoomMatesEnabled : configuration.HousingEnabled, Print);
         roomMatesEntries = RoomMatesRule.LoadEntries(configuration.RoomMatesRules,
@@ -92,7 +101,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             case Route.Panel: kitOpen = !kitOpen; break;
             case Route.HousingPanel: TogglePanel(); break;
-            case Route.GuestPanel: guestRemote.Toggle(); break;
+            case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
+            case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
             case Route.Help: Print(CommandReference.UnknownCommand); break;
             default: housing.Queue(request); break;
         }
@@ -104,9 +114,8 @@ public sealed class Plugin : IDalamudPlugin
         {
             if (!configuration.RoomMatesQuietSharedTriggers) return;
             var receivingRules = configuration.RoomMatesEnabled ? activeRoomMatesRules : [];
-            var remote = configuration.GuestRemoteEnabled && configuration.GuestRemoteUseShared
-                ? configuration.GuestRemoteShared : null;
-            if (RoomMatesRule.ShouldQuietOutgoing(true, receivingRules, remote, message.OriginalMessage.ExtractText()))
+            var remotes = configuration.GuestRemoteEnabled ? activeSharedGuestTells : [];
+            if (RoomMatesRule.ShouldQuietOutgoingForRemotes(true, receivingRules, remotes, message.OriginalMessage.ExtractText()))
                 message.PreventOriginal();
             return;
         }
@@ -119,6 +128,14 @@ public sealed class Plugin : IDalamudPlugin
 
         housing.Queue(match.Request);
         if (match.HideOriginal) message.PreventOriginal();
+    }
+
+    private void RefreshGuestRemotes() => activeSharedGuestTells = GuestRemoteProfiles.SharedTells(guestRemoteProfiles);
+
+    private bool SaveGuestRemotes()
+    {
+        RefreshGuestRemotes();
+        return SaveSettings();
     }
 
     private bool SaveSettings()
@@ -392,14 +409,14 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Checkbox("Guest Remote", ref guestRemoteEnabled))
         {
             configuration.GuestRemoteEnabled = guestRemoteEnabled;
-            if (!guestRemoteEnabled) guestRemote.Hide();
+            if (!guestRemoteEnabled) guestRemotes.Hide();
             SaveSettings();
         }
         ImGui.SameLine();
         ImGui.BeginDisabled(!configuration.GuestRemoteEnabled);
-        if (ImGui.Button("Open##GuestRemote")) guestRemote.Toggle();
+        if (ImGui.Button("Open##GuestRemote")) guestRemotes.ToggleOverview();
         ImGui.EndDisabled();
-        DrawFeatureDescription("Housing remote for adjusting other people's housing settings (/xivkit guest).");
+        DrawFeatureDescription("Housing remotes for adjusting other people's housing settings (/xivkit guest).");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -451,7 +468,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         DrawKit();
         DrawRoomMates();
-        guestRemote.Draw();
+        guestRemotes.Draw();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -488,7 +505,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= Draw;
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
-        guestRemote.Dispose();
+        guestRemotes.Dispose();
         housing.Dispose();
     }
 }
@@ -498,6 +515,8 @@ public sealed class KitConfiguration : IPluginConfiguration
     public int Version { get; set; }
     public bool HousingEnabled { get; set; } = true;
     public bool GuestRemoteEnabled { get; set; }
+    public List<GuestRemoteProfile>? GuestRemotes { get; set; }
+    // Read the single-remote settings only when no multi-remote list has been saved.
     public Dictionary<GuestButton, GuestTell> GuestRemoteTells { get; set; } = new();
     public bool GuestRemoteUseShared { get; set; } = true;
     public GuestTell? GuestRemoteShared { get; set; }

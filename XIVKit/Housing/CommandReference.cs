@@ -36,7 +36,8 @@ internal static class CommandReference
             "No separate slash command. Open /xivkit > Features > Room mates > Configure. A regex rule toggles access; a shared trigger also accepts suffixes 0–5 for brightness in the selected property."),
         new("Guest Remote",
         [
-            new(Root + " guest", "Open or close the Guest Remote without sending a tell."),
+            new(Root + " guest", "Open or close the Guest Remotes overview."),
+            new(Root + " guest <name>", "Open a named remote without sending a tell. Enter its name without quotes."),
         ],
         "Right-click to set individual triggers, or use one shared trigger with the recipient’s matching Room mates rule."),
     ];
