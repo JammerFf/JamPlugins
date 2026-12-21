@@ -57,9 +57,9 @@
     "Author": "JammerFf",
     "Name": "Jam's Overlay Tool",
     "InternalName": "JamsOverlayTool",
-    "AssemblyVersion": "0.1.0.8",
+    "AssemblyVersion": "0.1.0.9",
     "Description": "First public test build. Layer transparent body tattoo PNGs and normal maps, then export a Penumbra pack. Open with /jamoverlay.",
-    "Punchline": "Stack tattoo PNGs over your current skin.",
+    "Punchline": "Skin mods not working together? Combine them in game neow!",
     "ApplicableVersion": "any",
     "DalamudApiLevel": 15,
     "Tags": [
@@ -68,9 +68,9 @@
       "penumbra"
     ],
     "RepoUrl": "https://github.com/JammerFf/JamPlugins",
-    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
-    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
-    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.9.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.9.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.9.zip",
     "LastUpdate": "1797895910"
   }
 ]
