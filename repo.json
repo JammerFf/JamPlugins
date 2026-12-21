@@ -52,5 +52,25 @@
     "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamMessenger-0.1.11.zip",
     "LastUpdate": "1797437314",
     "Changelog": "Keeps brightness level 0 Room mates tells quiet, like levels 1–5."
+  },
+  {
+    "Author": "JammerFf",
+    "Name": "Jam's Overlay Tool",
+    "InternalName": "JamsOverlayTool",
+    "AssemblyVersion": "0.1.0.8",
+    "Description": "First public test build. Layer transparent body tattoo PNGs and normal maps, then export a Penumbra pack. Open with /jamoverlay.",
+    "Punchline": "Stack tattoo PNGs over your current skin.",
+    "ApplicableVersion": "any",
+    "DalamudApiLevel": 15,
+    "Tags": [
+      "texture",
+      "tattoo",
+      "penumbra"
+    ],
+    "RepoUrl": "https://github.com/JammerFf/JamPlugins",
+    "DownloadLinkInstall": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
+    "DownloadLinkUpdate": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
+    "DownloadLinkTesting": "https://raw.githubusercontent.com/JammerFf/JamPlugins/main/dist/JamsOverlayTool-0.1.0.8.zip",
+    "LastUpdate": "1797895910"
   }
 ]
