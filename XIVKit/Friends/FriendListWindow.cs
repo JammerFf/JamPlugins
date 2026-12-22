@@ -38,7 +38,8 @@ internal sealed unsafe class FriendListWindow : IDisposable
     private ushort currentWorld;
     private long nextRead;
     private bool open, showSettings, disposed, pendingRefresh, onlineOnly;
-    private string search = "", notice = "";
+    private string search = "";
+    private readonly FriendNotice notice = new();
     private int groupFilter;
     private string[] groupNames = ["All", "None", "Star", "Circle", "Triangle", "Diamond", "Heart", "Spade", "Club"];
     private sealed record Row(ulong Id, string Name, ushort Home, ushort Current, string HomeName, string Location, string Job,
@@ -60,7 +61,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         (p.InternalName == "BetterFriendList" || p.InternalName == "JamsFriendList" || p.InternalName == "FriendLoginNotifier"));
     private bool SafeRequest()
     {
-        if (!Ready || client.IsGPosing || conditions[ConditionFlag.BoundByDuty] ||
+        if (!Ready || conditions[ConditionFlag.BoundByDuty] ||
             conditions[ConditionFlag.BoundByDuty56] || conditions[ConditionFlag.BoundByDuty95] ||
             conditions[ConditionFlag.WatchingCutscene] || conditions[ConditionFlag.WatchingCutscene78] ||
             conditions[ConditionFlag.OccupiedInCutSceneEvent]) return false;
@@ -74,7 +75,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
             {
                 var flags = self->State;
                 return flags != Status.Offline && (flags & (Status.Disconnected | Status.NotFound | Status.OfflineExd |
-                    Status.ViewingCutscene | Status.AwayFromKeyboard | Status.CameraMode | Status.InDuty)) == 0;
+                    Status.ViewingCutscene | Status.InDuty)) == 0;
             }
         }
         // Solo and initial-login clients can temporarily lack a party proxy entry.
@@ -82,9 +83,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         if (local == null || !data.GetExcelSheet<OnlineStatus>(Dalamud.Game.ClientLanguage.English)
             .TryGetRow(local.OnlineStatus.RowId, out var state)) return false;
         string name = state.Name.ExtractText();
-        return name.Length != 0 && !name.Contains("away from keyboard", StringComparison.OrdinalIgnoreCase) &&
-            !name.Contains("cutscene", StringComparison.OrdinalIgnoreCase) && !name.Contains("camera", StringComparison.OrdinalIgnoreCase) &&
-            !name.Contains("offline", StringComparison.OrdinalIgnoreCase) && !name.Contains("disconnected", StringComparison.OrdinalIgnoreCase);
+        return FriendRefreshClock.AllowsStatusName(name);
     }
     internal void Toggle()
     {
@@ -99,7 +98,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     internal void Hide()
     {
         open = showSettings = pendingRefresh = false;
-        rows = []; owner = 0; currentWorld = 0; nextRead = 0; clock.Reset(); notice = "";
+        rows = []; owner = 0; currentWorld = 0; nextRead = 0; clock.Reset(); notice.Clear();
     }
     private string WorldName(ushort id) => id == 0 ? "" : worlds.TryGetValue(id, out var value) ? value :
         worlds[id] = data.GetExcelSheet<World>().TryGetRow(id, out var world) ? world.Name.ExtractText() : "?";
@@ -147,21 +146,21 @@ internal sealed unsafe class FriendListWindow : IDisposable
         if (!settings.Enabled || !clock.CanRequest(now, automatic) || Conflict || !SafeRequest())
         {
             if (automatic) clock.Defer(now);
-            else notice = Conflict ? "Disable the other friend list plugin first." : "Refresh isn't available right now (loading, duty, AFK or cutscene).";
+            else notice.Show(now, Conflict ? "Disable the other friend list plugin first." : "Refresh isn't available right now (loading, duty or cutscene).");
             return false;
         }
         var proxy = InfoProxyFriendList.Instance();
         if (proxy == null)
         {
             if (automatic) clock.Defer(now);
-            else notice = "Friend data not ready.";
+            else notice.Show(now, "Friend data not ready.");
             return false;
         }
         // The game's documented general friend-list request, not crafted packets or per-friend polling.
         clock.Attempt(now, settings.IntervalMinutes, false);
         bool success = proxy->RequestData();
         clock.Attempt(now, settings.IntervalMinutes, success);
-        notice = success ? "Friend list requested. The game may take a moment to respond." : "The game did not accept the request.";
+        if (!automatic) notice.Show(now, success ? "Friend list requested. The game may take a moment to respond." : "The game did not accept the request.");
         return success;
     }
     private void Update(IFramework _)
@@ -199,7 +198,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         catch (Exception ex)
         {
             settings.BackgroundRefresh = false;
-            notice = "Friend refresh stopped after an error. Re-enable in Settings after checking /xllog.";
+            notice.Show(Environment.TickCount64, "Friend refresh stopped after an error. Re-enable in Settings after checking /xllog.");
             nextRead = Environment.TickCount64 + 5000;
             log.Warning(ex, "Friend list update failed.");
         }
@@ -215,7 +214,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
             if (proxy == null) return;
             var f = proxy->GetEntryByContentId(row.Id);
             if (f == null || f->NameString != row.Name || f->HomeWorld != row.Home || f->WaitingForFriendListApproval)
-            { notice = "Friend entry changed. Refresh the list and try again."; return; }
+            { notice.Show(Environment.TickCount64, "Friend entry changed. Refresh the list and try again."); return; }
             try
             {
                 switch (kind)
@@ -256,7 +255,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
                         break;
                 }
             }
-            catch (Exception ex) { log.Warning(ex, "Friend list action failed."); notice = "Friend action unavailable."; }
+            catch (Exception ex) { log.Warning(ex, "Friend list action failed."); notice.Show(Environment.TickCount64, "Friend action unavailable."); }
         }, cancellationToken: stop.Token);
     }
     private static bool Icon(string id, FontAwesomeIcon icon, string hint, bool enabled = true)
@@ -298,7 +297,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
             if (Conflict) ImGui.TextWrapped("Disable BetterFriendList or another active friend-list polling plugin before refreshing.");
             if (!Ready) ImGui.TextDisabled("Waiting for your character to load.");
             else if (rows.Length == 0) ImGui.TextDisabled("No friends in the game cache yet. Use Refresh or wait for the background request.");
-            if (notice.Length != 0) ImGui.TextWrapped(notice);
+            if (notice.TextAt(Environment.TickCount64) is { } message) ImGui.TextWrapped(message);
             if (showSettings) DrawSettings();
             ImGui.SetNextItemWidth(160);
             ImGui.InputTextWithHint("##friendSearch", "Search name or world", ref search, 100);
@@ -348,7 +347,6 @@ internal sealed unsafe class FriendListWindow : IDisposable
             ImGui.TextDisabled(clock.Waiting ? "Waiting for a safe time." : $"Next refresh: {seconds / 60}:{seconds % 60:00}");
             if (clock.Accepted is long last) ImGui.TextDisabled($"Last list request: {(now-last)/1000}s ago.");
         }
-        ImGui.TextWrapped("Automatic refresh requests the general friend list only, not individual cross-world status. It pauses in duties, AFK, cutscenes and loading. Third-party polling may be against game rules.");
         ImGui.Separator();
     }
     private void DrawRow(Row row)
