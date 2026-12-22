@@ -21,6 +21,10 @@ Fishies requires Stagehand for exporting the plaque to and sharing it through Pl
 An unofficial fork of XIV Instant Messenger by NightmareXIV for FINAL FANTASY XIV. Jam's Messenger adds optional quiet handling for shared XIVKit Room mates tells.
 
 
+# Jam's Overlay Tool
+
+Combine your skin and tattoo mods in game! Layer raw PNGs and normal maps, preview them on your character and export a Penumbra mod. Requires Penumbra.
+
 ## Install
 
 Install like any other plugin. All plugins are in the main repository >
