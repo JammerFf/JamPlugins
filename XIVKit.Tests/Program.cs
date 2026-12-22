@@ -1,4 +1,5 @@
 using JTweaks.Housing;
+using JTweaks.Friends;
 
 int checks = 0;
 void Check<T>(T actual, T expected)
@@ -161,7 +162,7 @@ Check(CommandReference.IsHelpRequest("  HELP "), true);
 Check(CommandReference.IsHelpRequest("housing help"), false);
 Check(CommandReference.IsHelpRequest("help extra"), false);
 var helpLines = CommandReference.ChatLines().ToArray();
-Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote");
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List");
 Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);
@@ -171,7 +172,7 @@ Check(helpLines.Any(line => line.Contains("/xivkit housing chamber lock")), true
 foreach (var entry in CommandReference.Sections.SelectMany(section => section.Entries))
 {
     Check(helpLines.Any(line => line.StartsWith(entry.Command + ":")), true);
-    if (entry.Command != CommandReference.Help)
+    if (entry.Command != CommandReference.Help && entry.Command.StartsWith(CommandReference.Root, StringComparison.Ordinal))
         Check(Routes.Parse(entry.Command[CommandReference.Root.Length..].Replace("<name>", "Sample-Door")).Route != Route.Help, true);
 }
 Check(Routes.Parse(" GUEST "), new Request(Route.GuestPanel));
@@ -370,4 +371,53 @@ Check(GuestRemoteProfiles.SharedTells(restored).Length, 1);
 Check(RoomMatesRule.ShouldQuietOutgoingForRemotes(true, [], GuestRemoteProfiles.SharedTells(restored), "SampleGate0"), false);
 restored.RemoveAt(0);
 Check(GuestRemoteProfiles.SharedTells(restored).Length, 0);
-Console.WriteLine($"{checks} menu, command, access-preservation, Room mates, and Guest Remote checks passed.");
+Check(helpLines.Any(line => line.StartsWith("/jfl:")), true);
+var friendDefaults = new FriendListSettings();
+Check(friendDefaults.Enabled, false);
+Check(friendDefaults.BackgroundRefresh, true);
+Check(friendDefaults.RefreshOnOpen, false);
+Check(friendDefaults.IntervalMinutes, 10);
+Check(friendDefaults.OnlineFirst, true);
+var poll = new FriendRefreshClock();
+Check(poll.Poll(0, false, 10), false);
+Check(poll.Poll(100, true, 10), true);
+poll.Attempt(100, 10, true);
+Check(poll.Accepted, (long?)100);
+Check(poll.CanRequest(30099), false);
+Check(poll.CanRequest(30100), true);
+Check(poll.Poll(600099, true, 10), false);
+Check(poll.Poll(600100, true, 10), true);
+poll.Defer(600100);
+Check(poll.Waiting, true);
+Check(poll.Poll(615099, true, 10), false);
+Check(poll.Poll(615100, true, 10), true);
+poll.Attempt(615100, 10, false);
+Check(poll.Accepted, (long?)100);
+Check(poll.Waiting, false);
+Check(poll.Poll(1215099, true, 10), false);
+Check(poll.Poll(1215100, true, 10), true);
+poll.Attempt(1215100, 5, true);
+Check(poll.Poll(1515099, true, 5), false);
+Check(poll.Poll(1515100, true, 5), true);
+poll.Attempt(1515100, 5, true);
+Check(poll.Poll(1515101, false, 5), false);
+Check(poll.Poll(1515102, true, 5), false);
+Check(poll.Poll(1515103, true, 10), false);
+Check(poll.Seconds(1515103), 600L);
+Check(FriendRefreshClock.Minutes(-1), 10);
+Check(FriendRefreshClock.Minutes(1), 10);
+Check(FriendRefreshClock.Minutes(5), 5);
+poll.Reset();
+Check(poll.Accepted, (long?)null);
+Check(poll.Poll(9_000_000, true, 10), true);
+poll.Attempt(9_000_000, 10, true);
+Check(poll.Poll(12_000_000, true, 10), true);
+poll.Attempt(12_000_000, 10, true);
+Check(poll.Poll(12_000_001, true, 10), false); // no catch-up burst
+Check(poll.Seconds(12_000_001), 600L);
+var savedFriend = System.Text.Json.JsonSerializer.Deserialize<FriendListSettings>(
+    System.Text.Json.JsonSerializer.Serialize(new FriendListSettings { Enabled = true, IntervalMinutes = 5, RefreshOnOpen = true }))!;
+Check(savedFriend.Enabled, true);
+Check(savedFriend.IntervalMinutes, 5);
+Check(savedFriend.RefreshOnOpen, true);
+Console.WriteLine($"{checks} menu, command, access, Room mates, Guest Remote, and Friend List checks passed.");

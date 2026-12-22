@@ -7,6 +7,7 @@ using Dalamud.Game.Text;
 using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using JTweaks.Housing;
+using JTweaks.Friends;
 
 namespace JTweaks;
 
@@ -20,6 +21,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly IChatGui chat;
     private readonly HousingShortcut housing;
     private readonly GuestRemotesWindow guestRemotes;
+    private readonly FriendListWindow friends;
+    private readonly bool friendCommandRegistered;
     private readonly List<GuestRemoteProfile> guestRemoteProfiles;
     private volatile GuestTell[] activeSharedGuestTells = [];
     private readonly KitConfiguration configuration;
@@ -39,7 +42,7 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -70,6 +73,10 @@ public sealed class Plugin : IDalamudPlugin
             throw new InvalidOperationException("The /xivkit command is already registered.");
         }
 
+        configuration.Friends ??= new FriendListSettings();
+        friends = new FriendListWindow(configuration.Friends, pluginInterface, framework, client, player, objects, conditions, data, log, SaveSettings, Print);
+        friendCommandRegistered = commands.AddHandler("/jfl", new CommandInfo((_, _) => friends.Toggle()) { HelpMessage = "Open or close Jam's Friend List." });
+        if (!friendCommandRegistered) log.Warning("/jfl already registered; use Open in XIVKit Features instead.");
         chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
@@ -417,6 +424,23 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Button("Open##GuestRemote")) guestRemotes.ToggleOverview();
         ImGui.EndDisabled();
         DrawFeatureDescription("Housing remotes for adjusting other people's housing settings (/xivkit guest).");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        var friendEnabled = configuration.Friends.Enabled;
+        if (ImGui.Checkbox("Friend List", ref friendEnabled))
+        {
+            configuration.Friends.Enabled = friendEnabled;
+            if (!friendEnabled) friends.Hide();
+            SaveSettings();
+        }
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.Friends.Enabled);
+        if (ImGui.Button("Open##FriendList")) friends.Toggle();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("A searchable friend list with configurable background refresh (/jfl).");
+        if (configuration.Friends.Enabled && !friendCommandRegistered)
+            ImGui.TextWrapped("/jfl is in use by another plugin; use the Open button.");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -469,6 +493,7 @@ public sealed class Plugin : IDalamudPlugin
         DrawKit();
         DrawRoomMates();
         guestRemotes.Draw();
+        friends.Draw();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -505,6 +530,8 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= Draw;
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
+        if (friendCommandRegistered) commands.RemoveHandler("/jfl");
+        friends.Dispose();
         guestRemotes.Dispose();
         housing.Dispose();
     }
@@ -514,6 +541,7 @@ public sealed class KitConfiguration : IPluginConfiguration
 {
     public int Version { get; set; }
     public bool HousingEnabled { get; set; } = true;
+    public FriendListSettings Friends { get; set; } = new();
     public bool GuestRemoteEnabled { get; set; }
     public List<GuestRemoteProfile>? GuestRemotes { get; set; }
     // Read the single-remote settings only when no multi-remote list has been saved.

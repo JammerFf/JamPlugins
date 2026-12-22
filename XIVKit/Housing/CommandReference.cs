@@ -40,6 +40,11 @@ internal static class CommandReference
             new(Root + " guest <name>", "Open a named remote without sending a tell. Enter its name without quotes."),
         ],
         "Right-click to set individual triggers, or use one shared trigger with the recipient’s matching Room mates rule."),
+        new("Friend List",
+        [
+            new("/jfl", "Open or close Jam's Friend List after enabling it in XIVKit."),
+        ],
+        "Choose a 5 or 10 minute refresh interval and whether to refresh when opening in the Friend List settings."),
     ];
 
     internal static bool IsHelpRequest(string input) =>

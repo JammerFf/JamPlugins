@@ -11,5 +11,7 @@
     <Compile Include="../XIVKit/Housing/GuestTellCommand.cs" Link="GuestTellCommand.cs" />
     <Compile Include="../XIVKit/Housing/GuestRemoteProfiles.cs" Link="GuestRemoteProfiles.cs" />
     <Compile Include="../XIVKit/Housing/Routes.cs" Link="Routes.cs" />
+    <Compile Include="../XIVKit/Friends/FriendRefreshClock.cs" Link="FriendRefreshClock.cs" />
+    <Compile Include="../XIVKit/Friends/FriendListSettings.cs" Link="FriendListSettings.cs" />
   </ItemGroup>
 </Project>

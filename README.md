@@ -5,6 +5,7 @@ Some smol QoL tweaks for our smol indie company game!!
 - **Housing:** Control guest access and set interior brightness with a small remote.
 - **Room mates:** Use incoming tells to toggle guest access or set brightness.
 - **Guest Remote:** Send a configured tell with one click.
+- **Friend List:** Search and sort friends, with optional automatic refresh every 5 or 10 minutes. (/jfl)
 
 
 # Fishies
