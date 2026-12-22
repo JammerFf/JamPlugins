@@ -36,7 +36,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     private Row[] rows = [];
     private ulong owner;
     private ushort currentWorld;
-    private long nextRead, nextSolo;
+    private long nextRead;
     private bool open, showSettings, disposed, pendingRefresh, onlineOnly;
     private string search = "", notice = "";
     private int groupFilter;
@@ -99,7 +99,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     internal void Hide()
     {
         open = showSettings = pendingRefresh = false;
-        rows = []; owner = 0; currentWorld = 0; nextRead = nextSolo = 0; clock.Reset(); notice = "";
+        rows = []; owner = 0; currentWorld = 0; nextRead = 0; clock.Reset(); notice = "";
     }
     private string WorldName(ushort id) => id == 0 ? "" : worlds.TryGetValue(id, out var value) ? value :
         worlds[id] = data.GetExcelSheet<World>().TryGetRow(id, out var world) ? world.Name.ExtractText() : "?";
@@ -144,10 +144,10 @@ internal sealed unsafe class FriendListWindow : IDisposable
     }
     private bool TryRefresh(long now, bool automatic)
     {
-        if (!settings.Enabled || !clock.CanRequest(now) || Conflict || !SafeRequest())
+        if (!settings.Enabled || !clock.CanRequest(now, automatic) || Conflict || !SafeRequest())
         {
             if (automatic) clock.Defer(now);
-            else notice = Conflict ? "Disable the other friend list plugin first." : "Refresh isn't available right now (loading, duty, AFK or cooldown).";
+            else notice = Conflict ? "Disable the other friend list plugin first." : "Refresh isn't available right now (loading, duty, AFK or cutscene).";
             return false;
         }
         var proxy = InfoProxyFriendList.Instance();
@@ -249,11 +249,9 @@ internal sealed unsafe class FriendListWindow : IDisposable
                         if (SafeRequest() && detail != null) detail->OpenForCharacterData(f, null, 0);
                         break;
                     case ActionKind.Check:
-                        long now = Environment.TickCount64;
-                        if (now < nextSolo || !SafeRequest() || Conflict) return;
+                        if (!SafeRequest() || Conflict) return;
                         var friendAgent = AgentFriendlist.Instance();
                         if (friendAgent == null) return;
-                        nextSolo = now + 5000;
                         friendAgent->RequestFriendInfo(row.Id); // Manual click only.
                         break;
                 }

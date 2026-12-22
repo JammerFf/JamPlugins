@@ -27,7 +27,7 @@ internal sealed class FriendRefreshClock
         }
         return now >= due;
     }
-    internal bool CanRequest(long now) => attempted is null || now - attempted.Value >= Cooldown;
+    internal bool CanRequest(long now, bool automatic = true) => !automatic || attempted is null || now - attempted.Value >= Cooldown;
     internal void Attempt(long now, int minutes, bool accepted)
     {
         attempted = now;
