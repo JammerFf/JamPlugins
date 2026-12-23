@@ -287,7 +287,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         if (!settings.Enabled || !open || disposed) return;
         ImGui.SetNextWindowSize(new Vector2(850, 575), ImGuiCond.FirstUseEver);
         ImGui.SetNextWindowSizeConstraints(new Vector2(540, 300), new Vector2(float.MaxValue, float.MaxValue));
-        if (ImGui.Begin("Jam's Friend List###XIVKitFriends", ref open))
+        if (ImGui.Begin("Friend list###XIVKitFriends", ref open))
         {
             if (Icon("refresh", FontAwesomeIcon.Sync, "Refresh list now")) pendingRefresh = true;
             ImGui.SameLine();
