@@ -93,7 +93,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         if (open)
         {
             nextRead = 0;
-            if (settings.RefreshOnOpen) pendingRefresh = true;
+            if (settings.RefreshOnOpen && !crossWorld.Active && !pendingCrossWorld) pendingRefresh = true;
         }
     }
     internal void Hide()
@@ -188,10 +188,10 @@ internal sealed unsafe class FriendListWindow : IDisposable
             long now = Environment.TickCount64;
             if (Ready && now >= nextRead)
             {
-                nextRead = now + (open ? 1000 : 5000);
+                nextRead = now + (open || crossWorld.Active ? 1000 : 5000);
                 ReadCache(now);
             }
-            if (!open) { crossWorld.Cancel(); pendingCrossWorld = false; }
+            // A user-started cross-world queue continues when the window is hidden.
             if (pendingRefresh)
             {
                 pendingRefresh = false;
@@ -219,7 +219,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     private bool CrossWorldRow(Row row) => CrossWorldRefreshQueue.Eligible(row.Home, row.Current, currentWorld, row.Online, row.Pending);
     private void StartCrossWorld(long now)
     {
-        if (!open || !SafeRequest() || Conflict)
+        if (!SafeRequest() || Conflict)
         {
             notice.Show(now, "Cross-world refresh isn't available right now.");
             return;
@@ -229,7 +229,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     }
     private void UpdateCrossWorld(long now)
     {
-        if (!open || !SafeRequest() || Conflict)
+        if (!SafeRequest() || Conflict)
         {
             crossWorld.Cancel();
             notice.Show(now, "Cross-world refresh stopped.");
@@ -347,7 +347,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
             if (Icon("refresh", FontAwesomeIcon.Sync, "Refresh list now")) pendingRefresh = true;
             ImGui.SameLine();
             if (Icon("crossWorldRefresh", crossWorld.Active ? FontAwesomeIcon.Stop : FontAwesomeIcon.Globe,
-                crossWorld.Active ? "Stop cross-world refresh" : "Refresh cross-world friends (one request at a time)", crossWorld.Active || (Ready && rows.Any(CrossWorldRow) && !Conflict)))
+                crossWorld.Active ? "Stop cross-world refresh" : "Refresh cross-world friends (continues when closed; click again to stop)", crossWorld.Active || (Ready && rows.Any(CrossWorldRow) && !Conflict)))
             {
                 if (crossWorld.Active) { crossWorld.Cancel(); pendingCrossWorld = false; notice.Show(Environment.TickCount64, "Cross-world refresh stopped."); }
                 else pendingCrossWorld = true;
