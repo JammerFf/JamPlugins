@@ -29,6 +29,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     private readonly Func<bool> save;
     private readonly Action<string> say;
     private readonly FriendRefreshClock clock = new();
+    private readonly CrossWorldRefreshQueue crossWorld = new();
     private readonly CancellationTokenSource stop = new();
     private readonly Dictionary<ushort, string> worlds = new();
     private readonly Dictionary<ushort, string> places = new();
@@ -37,7 +38,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
     private ulong owner;
     private ushort currentWorld;
     private long nextRead;
-    private bool open, showSettings, disposed, pendingRefresh, onlineOnly;
+    private bool open, showSettings, disposed, pendingRefresh, pendingCrossWorld, onlineOnly;
     private string search = "";
     private readonly FriendNotice notice = new();
     private int groupFilter;
@@ -97,7 +98,8 @@ internal sealed unsafe class FriendListWindow : IDisposable
     }
     internal void Hide()
     {
-        open = showSettings = pendingRefresh = false;
+        open = showSettings = pendingRefresh = pendingCrossWorld = false;
+        crossWorld.Cancel();
         rows = []; owner = 0; currentWorld = 0; nextRead = 0; clock.Reset(); notice.Clear();
     }
     private string WorldName(ushort id) => id == 0 ? "" : worlds.TryGetValue(id, out var value) ? value :
@@ -171,12 +173,14 @@ internal sealed unsafe class FriendListWindow : IDisposable
             if (!client.IsLoggedIn || !player.IsLoaded)
             {
                 if (!client.IsLoggedIn) { rows = []; owner = 0; currentWorld = 0; clock.Reset(); pendingRefresh = false; }
+                crossWorld.Cancel(); pendingCrossWorld = false;
                 return;
             }
             if (owner != player.ContentId || currentWorld != player.CurrentWorld.RowId)
             {
                 // Character/world separation: never show the previous character's cache.
                 if (owner != player.ContentId) clock.Reset();
+                crossWorld.Cancel(); pendingCrossWorld = false;
                 owner = player.ContentId;
                 currentWorld = (ushort)player.CurrentWorld.RowId;
                 rows = []; nextRead = 0;
@@ -187,21 +191,70 @@ internal sealed unsafe class FriendListWindow : IDisposable
                 nextRead = now + (open ? 1000 : 5000);
                 ReadCache(now);
             }
+            if (!open) { crossWorld.Cancel(); pendingCrossWorld = false; }
             if (pendingRefresh)
             {
                 pendingRefresh = false;
+                crossWorld.Cancel(); pendingCrossWorld = false;
                 TryRefresh(now, false);
             }
-            if (clock.Poll(now, settings.BackgroundRefresh, settings.IntervalMinutes))
+            if (pendingCrossWorld)
+            {
+                pendingCrossWorld = false;
+                StartCrossWorld(now);
+            }
+            if (crossWorld.Active) UpdateCrossWorld(now);
+            else if (crossWorld.CanSend(now) && clock.Poll(now, settings.BackgroundRefresh, settings.IntervalMinutes))
                 TryRefresh(now, true);
         }
         catch (Exception ex)
         {
             settings.BackgroundRefresh = false;
+            crossWorld.Cancel(); pendingCrossWorld = false;
             notice.Show(Environment.TickCount64, "Friend refresh stopped after an error. Re-enable in Settings after checking /xllog.");
             nextRead = Environment.TickCount64 + 5000;
             log.Warning(ex, "Friend list update failed.");
         }
+    }
+    private bool CrossWorldRow(Row row) => CrossWorldRefreshQueue.Eligible(row.Home, row.Current, currentWorld, row.Online, row.Pending);
+    private void StartCrossWorld(long now)
+    {
+        if (!open || !SafeRequest() || Conflict)
+        {
+            notice.Show(now, "Cross-world refresh isn't available right now.");
+            return;
+        }
+        if (!crossWorld.Start(rows.Where(CrossWorldRow).Select(row => row.Id)))
+            notice.Show(now, "No cross-world friends to check.");
+    }
+    private void UpdateCrossWorld(long now)
+    {
+        if (!open || !SafeRequest() || Conflict)
+        {
+            crossWorld.Cancel();
+            notice.Show(now, "Cross-world refresh stopped.");
+            return;
+        }
+        if (!crossWorld.CanSend(now) || (clock.Accepted is long last && now - last < CrossWorldRefreshQueue.MaxSpacing)) return;
+        var proxy = InfoProxyFriendList.Instance();
+        var agent = AgentFriendlist.Instance();
+        if (proxy == null || agent == null || proxy->EntryCount > 200)
+        {
+            crossWorld.Cancel();
+            notice.Show(now, "Friend data not ready; cross-world refresh stopped.");
+            return;
+        }
+        if (!crossWorld.TryTake(now, out var id)) return;
+        var snapshot = rows.FirstOrDefault(row => row.Id == id);
+        var friend = proxy->GetEntryByContentId(id);
+        if (snapshot != null && friend != null && friend->NameString == snapshot.Name && friend->HomeWorld == snapshot.Home &&
+            CrossWorldRefreshQueue.Eligible(friend->HomeWorld, friend->CurrentWorld, currentWorld, IsOnline(friend->State), friend->WaitingForFriendListApproval))
+        {
+            agent->RequestFriendInfo(id);
+            crossWorld.MarkRequested();
+        }
+        if (!crossWorld.Active)
+            notice.Show(now, $"Cross-world refresh: {crossWorld.Requested} requests sent. The game may still be responding.");
     }
     private string Key(Row row) => $"{owner}:{row.Id}";
     private void QueueAction(Row row, ActionKind kind)
@@ -251,7 +304,9 @@ internal sealed unsafe class FriendListWindow : IDisposable
                         if (!SafeRequest() || Conflict) return;
                         var friendAgent = AgentFriendlist.Instance();
                         if (friendAgent == null) return;
-                        friendAgent->RequestFriendInfo(row.Id); // Manual click only.
+                        crossWorld.Cancel(); pendingCrossWorld = false;
+                        crossWorld.NoteManualRequest(Environment.TickCount64);
+                        friendAgent->RequestFriendInfo(row.Id); // Manual click.
                         break;
                 }
             }
@@ -291,6 +346,13 @@ internal sealed unsafe class FriendListWindow : IDisposable
         {
             if (Icon("refresh", FontAwesomeIcon.Sync, "Refresh list now")) pendingRefresh = true;
             ImGui.SameLine();
+            if (Icon("crossWorldRefresh", crossWorld.Active ? FontAwesomeIcon.Stop : FontAwesomeIcon.Globe,
+                crossWorld.Active ? "Stop cross-world refresh" : "Refresh cross-world friends (one request at a time)", crossWorld.Active || (Ready && rows.Any(CrossWorldRow) && !Conflict)))
+            {
+                if (crossWorld.Active) { crossWorld.Cancel(); pendingCrossWorld = false; notice.Show(Environment.TickCount64, "Cross-world refresh stopped."); }
+                else pendingCrossWorld = true;
+            }
+            ImGui.SameLine();
             if (Icon("settings", FontAwesomeIcon.Cog, "Friend List settings")) showSettings = !showSettings;
             ImGui.SameLine();
             ImGui.TextUnformatted($"{rows.Count(r => r.Online)} online / {rows.Length} friends");
@@ -298,6 +360,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
             if (!Ready) ImGui.TextDisabled("Waiting for your character to load.");
             else if (rows.Length == 0) ImGui.TextDisabled("No friends in the game cache yet. Use Refresh or wait for the background request.");
             if (notice.TextAt(Environment.TickCount64) is { } message) ImGui.TextWrapped(message);
+            if (crossWorld.Active) ImGui.TextDisabled($"Cross-world: {crossWorld.Requested} requested, {crossWorld.Remaining} remaining.");
             if (showSettings) DrawSettings();
             ImGui.SetNextItemWidth(160);
             ImGui.InputTextWithHint("##friendSearch", "Search name or world", ref search, 100);
@@ -422,7 +485,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         if (Icon("info", FontAwesomeIcon.InfoCircle, "Show social details", ready)) QueueAction(row, ActionKind.Info);
         ImGui.TableSetColumnIndex(3); ImGui.TextUnformatted(row.Job);
         ImGui.TableSetColumnIndex(4); ImGui.TextUnformatted(row.Location);
-        if (row.Home != currentWorld || (row.Online && row.Current != currentWorld))
+        if (CrossWorldRow(row))
         {
             ImGui.SameLine();
             if (Icon("check", FontAwesomeIcon.Sync, "Check this friend's status (manual)", ready)) QueueAction(row, ActionKind.Check);

@@ -56,3 +56,40 @@ internal sealed class FriendNotice
     internal string? TextAt(long now) => now < expires ? text : null;
     internal void Clear() { text = null; expires = 0; }
 }
+
+
+ // A manual, finite queue. Never repeats a completed entry or runs catch-up bursts.
+internal sealed class CrossWorldRefreshQueue
+{
+    internal const int MinSpacing = 4_000, MaxSpacing = 6_000;
+    private readonly Func<int> delay;
+    internal CrossWorldRefreshQueue(Func<int>? delay = null) =>
+        this.delay = delay ?? (() => Random.Shared.Next(MinSpacing, MaxSpacing + 1));
+    private readonly Queue<ulong> ids = new();
+    private long? nextAllowed;
+    internal bool Active => ids.Count > 0;
+    internal int Total { get; private set; }
+    internal int Requested { get; private set; }
+    internal int Remaining => ids.Count;
+    internal static bool Eligible(ushort home, ushort current, ushort local, bool online, bool pending) =>
+        !pending && local != 0 && ((home != 0 && home != local) || (online && current != 0 && current != local));
+    internal bool Start(IEnumerable<ulong> candidates)
+    {
+        if (Active) return false;
+        foreach (ulong id in candidates.Where(id => id != 0).Distinct().Take(200)) ids.Enqueue(id);
+        Total = ids.Count;
+        Requested = 0;
+        return Active;
+    }
+    internal bool CanSend(long now) => nextAllowed is null || now >= nextAllowed.Value;
+    internal bool TryTake(long now, out ulong id)
+    {
+        id = 0;
+        if (!Active || !CanSend(now)) return false;
+        NoteManualRequest(now);
+        return ids.TryDequeue(out id);
+    }
+    internal void MarkRequested() => Requested++;
+    internal void NoteManualRequest(long now) => nextAllowed = now + Math.Clamp(delay(), MinSpacing, MaxSpacing);
+    internal void Cancel() { ids.Clear(); Total = Requested = 0; }
+}
