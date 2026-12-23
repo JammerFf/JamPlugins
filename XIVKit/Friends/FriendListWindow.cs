@@ -268,14 +268,14 @@ internal sealed unsafe class FriendListWindow : IDisposable
     }
     private IEnumerable<Row> Visible()
     {
-        var list = rows.Where(r => (!onlineOnly || r.Online) && (groupFilter == 0 || r.GroupId == groupFilter - 1) &&
+        var list = rows.Where(r => (!onlineOnly || r.Online) && (groupFilter == 0 || EffectiveGroup(r) == groupFilter - 1) &&
             (search.Length == 0 || r.Name.Contains(search, StringComparison.OrdinalIgnoreCase) || r.HomeName.Contains(search, StringComparison.OrdinalIgnoreCase)));
         IOrderedEnumerable<Row> ordered = list.OrderBy(r => settings.OnlineFirst && !r.Online);
         return settings.Sort switch
         {
             1 => ordered.ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase),
             2 => ordered.ThenBy(r => r.HomeName, StringComparer.OrdinalIgnoreCase),
-            3 => ordered.ThenBy(r => r.GroupId),
+            3 => ordered.ThenBy(r => EffectiveGroup(r)),
             4 => ordered.ThenBy(r => r.Location, StringComparer.OrdinalIgnoreCase),
             5 => ordered.ThenBy(r => r.Fc, StringComparer.OrdinalIgnoreCase),
             6 => ordered.ThenBy(r => r.Job, StringComparer.OrdinalIgnoreCase),
@@ -341,6 +341,14 @@ internal sealed unsafe class FriendListWindow : IDisposable
         ImGui.SameLine();
         bool first = settings.OnlineFirst;
         if (ImGui.Checkbox("Online first", ref first)) { settings.OnlineFirst = first; save(); }
+        Vector3 onlineColor = settings.DefaultColor(true), offlineColor = settings.DefaultColor(false);
+        if (ImGui.ColorEdit3("Online color", ref onlineColor, ImGuiColorEditFlags.NoInputs))
+        { settings.SetDefaultColor(true, onlineColor); save(); }
+        ImGui.SameLine();
+        if (ImGui.ColorEdit3("Offline color", ref offlineColor, ImGuiColorEditFlags.NoInputs))
+        { settings.SetDefaultColor(false, offlineColor); save(); }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Reset colors")) { settings.ResetColors(); save(); }
         if (settings.BackgroundRefresh)
         {
             long now = Environment.TickCount64, seconds = clock.Seconds(now);
@@ -349,28 +357,56 @@ internal sealed unsafe class FriendListWindow : IDisposable
         }
         ImGui.Separator();
     }
+    private int EffectiveGroup(Row row) => settings.EffectiveGroup(Key(row), row.GroupId);
+
+    private void DrawGroupChoices(Row row)
+    {
+        var key = Key(row);
+        int? local = settings.LocalGroup(key);
+        if (ImGui.MenuItem("Use game group", "", local == null) && settings.SetLocalGroup(key, null)) save();
+        ImGui.Separator();
+        for (int group = 0; group <= 7; group++)
+        {
+            string label = group == 0 ? "None" : $"{Symbol(group)} {groupNames[group + 1]}";
+            if (ImGui.MenuItem(label, "", local == group) && settings.SetLocalGroup(key, group)) save();
+        }
+    }
+
     private void DrawRow(Row row)
     {
         ImGui.PushID(row.Id.ToString());
         ImGui.TableNextRow();
-        ImGui.TableSetColumnIndex(0); ImGui.TextUnformatted(row.Group);
+        ImGui.TableSetColumnIndex(0);
+        int effectiveGroup = EffectiveGroup(row);
+        if (ImGui.Selectable(effectiveGroup == 0 ? "–##group" : $"{Symbol(effectiveGroup)}##group"))
+            ImGui.OpenPopup("groupPicker");
+        if (ImGui.IsItemHovered())
+            ImGui.SetTooltip($"Group: {groupNames[effectiveGroup + 1]}\nClick to edit locally in XIVKit.\nGame group: {groupNames[Math.Clamp(row.GroupId, 0, 7) + 1]}");
+        if (ImGui.BeginPopup("groupPicker"))
+        {
+            ImGui.TextDisabled("XIVKit group (local)");
+            DrawGroupChoices(row);
+            ImGui.EndPopup();
+        }
         ImGui.TableSetColumnIndex(1);
         settings.Decorations ??= new();
         settings.Decorations.TryGetValue(Key(row), out var decor);
-        var color = row.Online ? new Vector4(0.78f,0.96f,0.78f,1) : new Vector4(.58f,.58f,.58f,1);
-        if (decor != null) color = new Vector4(decor.R, decor.G, decor.B, row.Online ? 1 : .6f);
+        var color = settings.NameColor(row.Online, decor);
         ImGui.TextColored(color, (row.Pending ? "? " : row.Online ? "● " : "○ ") + row.Name);
         if (ImGui.IsItemHovered())
             ImGui.SetTooltip($"{row.Name}@{row.HomeName}\n{row.State}" + (string.IsNullOrEmpty(decor?.Note) ? "" : "\n" + decor.Note));
         if (ImGui.BeginPopupContextItem("friendedit"))
         {
-            decor ??= new FriendDecoration();
+            decor ??= new FriendDecoration { UseCustomColor = false };
             string note = decor.Note ?? "";
-            Vector3 rgb = new(decor.R, decor.G, decor.B);
+            bool custom = decor.UseCustomColor;
+            Vector3 rgb = custom ? new(decor.R, decor.G, decor.B) : settings.DefaultColor(row.Online);
             bool changed = ImGui.InputText("Note", ref note, 256);
-            changed |= ImGui.ColorEdit3("Name color", ref rgb, ImGuiColorEditFlags.NoInputs);
-            if (changed) { decor.Note = note; decor.R=rgb.X; decor.G=rgb.Y; decor.B=rgb.Z; settings.Decorations[Key(row)] = decor; save(); }
+            changed |= ImGui.Checkbox("Custom name color", ref custom);
+            if (custom) changed |= ImGui.ColorEdit3("Name color", ref rgb, ImGuiColorEditFlags.NoInputs);
+            if (changed) { decor.Note = note; decor.UseCustomColor = custom; decor.R=rgb.X; decor.G=rgb.Y; decor.B=rgb.Z; settings.Decorations[Key(row)] = decor; save(); }
             if (ImGui.Button("Clear note/color")) { settings.Decorations.Remove(Key(row)); save(); }
+            if (ImGui.BeginMenu("Group (local)")) { DrawGroupChoices(row); ImGui.EndMenu(); }
             ImGui.EndPopup();
         }
         ImGui.TableSetColumnIndex(2);
