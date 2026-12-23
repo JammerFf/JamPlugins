@@ -1,6 +1,6 @@
 namespace JTweaks.Housing;
 
-internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel }
+internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel, ZoneQuantityPanel }
 internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
@@ -30,6 +30,8 @@ internal static class Routes
     {
         var words = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return new(Route.Panel);
+        if (words[0].Equals("quantity", StringComparison.OrdinalIgnoreCase))
+            return words.Length == 1 ? new(Route.ZoneQuantityPanel) : new(Route.Help);
         if (words[0].Equals("guest", StringComparison.OrdinalIgnoreCase))
         {
             if (words.Length == 1) return new(Route.GuestPanel);
@@ -61,7 +63,7 @@ internal static class Routes
     }
 
     internal static bool CanRun(Route route, bool housingEnabled) =>
-        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel or Route.NamedGuestPanel;
+        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel or Route.NamedGuestPanel or Route.ZoneQuantityPanel;
 
     internal static Property? MatchCurrentProperty(PropertyLocation current, ushort originalDistrict,
         IReadOnlyList<(Property Property, PropertyLocation Location)> owned)

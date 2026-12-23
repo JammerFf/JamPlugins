@@ -8,6 +8,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using JTweaks.Housing;
 using JTweaks.Friends;
+using JTweaks.Display;
 
 namespace JTweaks;
 
@@ -22,6 +23,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly HousingShortcut housing;
     private readonly GuestRemotesWindow guestRemotes;
     private readonly FriendListWindow friends;
+    private readonly ZoneQuantityWindow zoneQuantity;
     private readonly bool friendCommandRegistered;
     private readonly List<GuestRemoteProfile> guestRemoteProfiles;
     private volatile GuestTell[] activeSharedGuestTells = [];
@@ -42,7 +44,7 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -77,6 +79,8 @@ public sealed class Plugin : IDalamudPlugin
         friends = new FriendListWindow(configuration.Friends, pluginInterface, framework, client, player, objects, conditions, data, log, SaveSettings, Print);
         friendCommandRegistered = commands.AddHandler("/jfl", new CommandInfo((_, _) => friends.Toggle()) { HelpMessage = "Open or close Jam's Friend List." });
         if (!friendCommandRegistered) log.Warning("/jfl already registered; use Open in XIVKit Features instead.");
+        configuration.ZoneQuantity ??= new ZoneQuantitySettings();
+        zoneQuantity = new ZoneQuantityWindow(configuration.ZoneQuantity, framework, gameConfig, client, player, conditions, data, log, SaveSettings);
         chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
@@ -107,6 +111,7 @@ public sealed class Plugin : IDalamudPlugin
         switch (request.Route)
         {
             case Route.Panel: kitOpen = !kitOpen; break;
+            case Route.ZoneQuantityPanel: zoneQuantity.Toggle(); break;
             case Route.HousingPanel: TogglePanel(); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
@@ -441,6 +446,14 @@ public sealed class Plugin : IDalamudPlugin
         DrawFeatureDescription("A searchable friend list with configurable background refresh (/jfl).");
         if (configuration.Friends.Enabled && !friendCommandRegistered)
             ImGui.TextWrapped("/jfl is in use by another plugin; use the Open button.");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        bool quantityEnabled = configuration.ZoneQuantity.Enabled;
+        if (ImGui.Checkbox("Zone Quantity", ref quantityEnabled)) zoneQuantity.SetEnabled(quantityEnabled);
+        ImGui.SameLine();
+        if (ImGui.Button("Configure##ZoneQuantity")) zoneQuantity.Show();
+        DrawFeatureDescription("Set Character and Object Quantity automatically per zone (/xivkit quantity).");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -494,6 +507,7 @@ public sealed class Plugin : IDalamudPlugin
         DrawRoomMates();
         guestRemotes.Draw();
         friends.Draw();
+        zoneQuantity.Draw();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -531,6 +545,7 @@ public sealed class Plugin : IDalamudPlugin
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
         if (friendCommandRegistered) commands.RemoveHandler("/jfl");
+        zoneQuantity.Dispose();
         friends.Dispose();
         guestRemotes.Dispose();
         housing.Dispose();
@@ -542,6 +557,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public int Version { get; set; }
     public bool HousingEnabled { get; set; } = true;
     public FriendListSettings Friends { get; set; } = new();
+    public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
     public bool GuestRemoteEnabled { get; set; }
     public List<GuestRemoteProfile>? GuestRemotes { get; set; }
     // Read the single-remote settings only when no multi-remote list has been saved.

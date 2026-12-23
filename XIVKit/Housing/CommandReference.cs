@@ -45,6 +45,10 @@ internal static class CommandReference
             new("/jfl", "Open or close Jam's Friend List after enabling it in XIVKit."),
         ],
         "Choose a 5 or 10 minute refresh interval and whether to refresh when opening in the Friend List settings."),
+        new("Zone Quantity",
+        [
+            new(Root + " quantity", "Configure a default character and object quantity and zone-specific overrides."),
+        ]),
     ];
 
     internal static bool IsHelpRequest(string input) =>
