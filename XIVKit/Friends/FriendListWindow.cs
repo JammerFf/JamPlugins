@@ -275,7 +275,7 @@ internal sealed unsafe class FriendListWindow : IDisposable
         {
             1 => ordered.ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase),
             2 => ordered.ThenBy(r => r.HomeName, StringComparer.OrdinalIgnoreCase),
-            3 => ordered.ThenBy(r => EffectiveGroup(r)),
+            3 => ordered.ThenBy(r => FriendListSettings.GroupSortKey(EffectiveGroup(r))),
             4 => ordered.ThenBy(r => r.Location, StringComparer.OrdinalIgnoreCase),
             5 => ordered.ThenBy(r => r.Fc, StringComparer.OrdinalIgnoreCase),
             6 => ordered.ThenBy(r => r.Job, StringComparer.OrdinalIgnoreCase),

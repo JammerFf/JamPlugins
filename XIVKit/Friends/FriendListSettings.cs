@@ -52,6 +52,9 @@ public sealed class FriendListSettings
 
     internal int EffectiveGroup(string key, int gameGroup) => LocalGroup(key) ?? (gameGroup is >= 0 and <= 7 ? gameGroup : 0);
 
+    // Keep the game symbol order, but place ungrouped friends after every assigned group.
+    internal static int GroupSortKey(int group) => group is >= 1 and <= 7 ? group : 8;
+
     internal bool SetLocalGroup(string key, int? group)
     {
         if (group is < 0 or > 7) return false;

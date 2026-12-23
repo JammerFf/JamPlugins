@@ -479,4 +479,11 @@ Check(oldAppearance.NameColor(true, oldAppearance.Decorations["100:200"]), new S
 Check(oldAppearance.EffectiveGroup("100:200", 7), 7);
 oldAppearance.SetDefaultColor(true, new(float.NaN, -4, 2));
 Check(oldAppearance.DefaultColor(true), new System.Numerics.Vector3(.78f, 0, 1));
+Check(string.Join(",", new[] { 0, 7, 3, 1, 2, 4, 6, 5 }.OrderBy(FriendListSettings.GroupSortKey)), "1,2,3,4,5,6,7,0");
+Check(FriendListSettings.GroupSortKey(-1), 8);
+Check(FriendListSettings.GroupSortKey(8), 8);
+Check(FriendListSettings.GroupSortKey(appearance.EffectiveGroup("100:200", 0)), 5);
+Check(FriendListSettings.GroupSortKey(appearance.EffectiveGroup("100:201", 1)), 8);
+var sampleGroups = new[] { (Online: false, Group: 1), (Online: true, Group: 0), (Online: true, Group: 1), (Online: false, Group: 0) };
+Check(string.Join(",", sampleGroups.OrderBy(r => !r.Online).ThenBy(r => FriendListSettings.GroupSortKey(r.Group)).Select(r => $"{r.Online}:{r.Group}")), "True:1,True:0,False:1,False:0");
 Console.WriteLine($"{checks} menu, command, access, Room mates, Guest Remote, and Friend List checks passed.");
