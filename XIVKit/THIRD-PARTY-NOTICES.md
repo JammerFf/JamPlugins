@@ -1,0 +1,9 @@
+# XIVKit license and credits
+
+Jam's XIVKit 0.1.35 and later are licensed under GNU GPL version 3 or later (see LICENSE). This applies to XIVKit, not the other independent plugins in this repository. Corresponding source, including build scripts and tests, is available in the XIVKit and XIVKit.Tests directories of https://github.com/JammerFf/JamPlugins. The binary release is built from the corresponding release commit.
+
+AnimationPap.cs and AnimationNative.cs adapted from [XIV Instant Edit](https://github.com/link-0402/XIV-Instant-Edit), commit c160d233d81161f842aa01862fe9fec624d34e62, by link-0402 and contributors (GPL-3.0-or-later); these in turn adapt [VFXEditor](https://github.com/0ceal0t/Dalamud-VFXEditor) by 0ceal0t and contributors (GPL-3.0), revision cebfba38a0b09ef5318f1a86e90c6d96d41a2717. Native animation reader/writer, sampler and PAP envelope source retained with minor dependency/name-helper adjustments. Model-space pose operations follow [Caraxi/LivePose](https://github.com/Caraxi/LivePose) revision a15782d12c4ab8e3f3d384456d959974087fc072 (GPL-3.0), including ordered offset stack and propagation semantics. No upstream art or binary included. Dalamud, FFXIVClientStructs and Lumina are host-provided. Penumbra IPC invoked using public signatures, no bundled Penumbra.Api DLL. No external Havok SDK, license key, paid library, or Blender required.
+
+Build: use .NET 10 SDK and the compatible Dalamud API 15 host references (set DalamudLibPath in JTweaks.csproj), or PowerShell 7.6 with .NET 10 and Roslyn reference assemblies, running XIVKit/Build.ps1 with a matching DalamudPath. No proprietary Havok SDK is distributed. Offline pose tests: XIVKit.Tests/PoseTests.csproj targets .NET 10 and contains synthetic input only.
+
+This program is distributed WITHOUT ANY WARRANTY; see GPLv3 for details. FFXIV and the referenced plugins are independent projects.

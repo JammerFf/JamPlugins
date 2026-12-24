@@ -7,6 +7,8 @@ Some smol QoL tweaks for our smol indie company game!!
 - **Guest Remote:** Send a configured tell with one click.
 - **Friend List:** Search and sort friends, with optional automatic refresh every 5 or 10 minutes. (/jfl)
 - **Zone Quantity:** Set a default character and object quantity with per-zone overrides. (/xivkit quantity)
+- **LivePose to Mod (Testing):** Bake LivePose tweaks into a selected animation and save a local Penumbra override. (/jampose)
+- [XIVKit GPLv3 license](XIVKit/LICENSE) · [Credits](XIVKit/THIRD-PARTY-NOTICES.md)
 
 
 # Fishies

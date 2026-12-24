@@ -1,0 +1,37 @@
+using System.Numerics;
+using System.IO.Compression;
+using System.Text;
+using System.Text.Json;
+using System.Buffers.Binary;
+using JamsPoseTool;
+using InstantEdit.Services.Animations;
+internal static class PoseTests
+{
+static int n;
+static void A(bool v){if(!v)throw new Exception("Test "+(n+1)+" failed");n++;}
+static void R(Action a){try{a();}catch(Exception){n++;return;}throw new Exception("Expected rejection "+(n+1));}
+static void Main(){
+var j="""{"TypeName":"Live Pose","Data":[{"BonePoseInfoId":{"BoneName":"j_asi_a_l","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0.1,"Y":0,"Z":0},"Rotation":{"X":0,"Y":0,"Z":0.5,"W":0.8660254}},"Propogate":3},{"Transform":{"Rotation":{"X":0.1,"Y":0,"Z":0,"W":0.995}},"IK_Enabled":true}]}]}""";
+var e=PoseInput.Parse(j); A(e.Count==1);A(e[0].Stacks.Count==2);A(e[0].Stacks[0].Position.X==0.1f);A(e[0].Stacks[0].Propagate==3);A(e[0].Stacks[1].Ik);A(!e[0].Stacks[0].Ik);A(e[0].Stacks[1].Position==Vector3.Zero);A(Math.Abs(e[0].Stacks[0].Rotation.LengthSquared()-1)<0.00001);
+A(PoseInput.Protected("j_kubi"));A(PoseInput.Protected("j_kao"));A(PoseInput.Protected("n_root"));A(!PoseInput.Protected("j_asi_a_l"));
+R(()=>PoseInput.Parse("{}"));R(()=>PoseInput.Parse("""{"Data":[]}"""));R(()=>PoseInput.Parse(j.Replace("0.1","100")));R(()=>PoseInput.Parse(j.Replace("\"Propogate\":3","\"Propogate\":8")));R(()=>PoseInput.Parse(j.Replace("Live Pose","Other")));
+var pap=new byte[94];Encoding.ASCII.GetBytes("pap ").CopyTo(pap,0);
+BinaryPrimitives.WriteInt32LittleEndian(pap.AsSpan(4),0x00020001);BinaryPrimitives.WriteInt16LittleEndian(pap.AsSpan(8),1);BinaryPrimitives.WriteUInt16LittleEndian(pap.AsSpan(10),101);
+BinaryPrimitives.WriteInt32LittleEndian(pap.AsSpan(14),26);BinaryPrimitives.WriteInt32LittleEndian(pap.AsSpan(18),66);BinaryPrimitives.WriteInt32LittleEndian(pap.AsSpan(22),82);
+Encoding.ASCII.GetBytes("groundsit").CopyTo(pap,26);Encoding.ASCII.GetBytes("TMLB").CopyTo(pap,82);BinaryPrimitives.WriteInt32LittleEndian(pap.AsSpan(86),12);
+var before=new AnimationPap(pap);var output=before.ReplaceHavok(Enumerable.Repeat((byte)77,23).ToArray());var after=new AnimationPap(output);
+A(before.ModelId==101);A(before.Entries[0].Name=="groundsit");A(before.Entries.SequenceEqual(after.Entries));A(before.Timelines.SequenceEqual(after.Timelines));R(()=>new AnimationPap(new byte[50]));R(()=>before.ReplaceHavok(new byte[2]));
+var dir=Path.Combine(Path.GetTempPath(),"PoseTests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);
+try{
+var path="chara/human/c0101/animation/a0001/bt_common/resident/idle.pap";A(ModFiles.GamePap(path));A(!ModFiles.GamePap("../escape.pap"));A(!ModFiles.GamePap("chara/weapon/w0001/test.pap"));
+File.WriteAllBytes(Path.Combine(dir,"a.pap"),pap);File.WriteAllBytes(Path.Combine(dir,"b.pap"),pap);
+File.WriteAllText(Path.Combine(dir,"default_mod.json"),JsonSerializer.Serialize(new{Files=new Dictionary<string,string>{{path,"a.pap"}}}));
+File.WriteAllText(Path.Combine(dir,"group_001_test.json"),JsonSerializer.Serialize(new{Name="Pose",Options=new[]{new{Name="Variant",Files=new Dictionary<string,string>{{path,"b.pap"}}}}}));
+var maps=ModFiles.List(dir);A(maps.Count==2);A(maps[0].Option=="Default");A(maps[1].Option=="Pose / Variant");A(maps[0].GamePath==maps[1].GamePath);A(maps[0].LocalPath!=maps[1].LocalPath);
+R(()=>ModFiles.Under(dir,"../out.pap"));R(()=>ModFiles.Under(dir,Path.GetFullPath(Path.Combine(dir,"a.pap"))));
+var dest=Path.Combine(dir,"new.pmp");ModFiles.Save(dest,"Synthetic",path,output);
+using(var z=ZipFile.OpenRead(dest)){A(z.Entries.Count==3);using var s=z.GetEntry("default_mod.json")!.Open();using var d=JsonDocument.Parse(s);A(d.RootElement.GetProperty("Files").GetProperty(path).GetString()=="animation/edited.pap");using var raw=z.GetEntry("animation/edited.pap")!.Open();using var mem=new MemoryStream();raw.CopyTo(mem);A(mem.ToArray().SequenceEqual(output));}
+A(File.ReadAllBytes(Path.Combine(dir,"a.pap")).SequenceEqual(pap));R(()=>ModFiles.Save(dest,"Overwrite",path,output));R(()=>ModFiles.Save(Path.Combine(dir,"bad.pmp"),"Bad","../bad.pap",output));A(!File.Exists(Path.Combine(dir,"bad.pmp")));A(!Directory.EnumerateFiles(dir,"*.tmp").Any());
+}finally{foreach(var path in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)) File.Delete(path); Directory.Delete(dir);}Console.WriteLine(n+" Pose tests passed.");
+}
+}

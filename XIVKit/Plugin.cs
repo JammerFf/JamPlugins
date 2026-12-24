@@ -9,6 +9,7 @@ using Dalamud.Plugin.Services;
 using JTweaks.Housing;
 using JTweaks.Friends;
 using JTweaks.Display;
+using JamsPoseTool;
 
 namespace JTweaks;
 
@@ -24,6 +25,9 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GuestRemotesWindow guestRemotes;
     private readonly FriendListWindow friends;
     private readonly ZoneQuantityWindow zoneQuantity;
+    private PoseWindow? poseWindow;
+    private readonly Func<PoseWindow> createPoseWindow;
+    private readonly bool poseCommandRegistered;
     private readonly bool friendCommandRegistered;
     private readonly List<GuestRemoteProfile> guestRemoteProfiles;
     private volatile GuestTell[] activeSharedGuestTells = [];
@@ -44,12 +48,13 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
         this.chat = chat;
         this.log = log;
+        createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client);
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
@@ -81,6 +86,7 @@ public sealed class Plugin : IDalamudPlugin
         if (!friendCommandRegistered) log.Warning("/jfl already registered; use Open in XIVKit Features instead.");
         configuration.ZoneQuantity ??= new ZoneQuantitySettings();
         zoneQuantity = new ZoneQuantityWindow(configuration.ZoneQuantity, framework, gameConfig, client, player, conditions, data, log, SaveSettings);
+        poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open LivePose to Mod (Testing) when enabled." });
         chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
@@ -380,6 +386,12 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.End();
     }
 
+    private void OpenPose()
+    {
+        if (!configuration.PoseToolEnabled) { Print("Enable LivePose to Mod (Testing) in /xivkit first."); return; }
+        try { (poseWindow ??= createPoseWindow()).Show(); } catch (Exception ex) { log.Warning(ex, "Pose Tool unavailable."); Print("Could not open Pose Tool."); }
+    }
+
     private void DrawFeatures()
     {
         ImGui.Spacing();
@@ -454,6 +466,23 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.SameLine();
         if (ImGui.Button("Configure##ZoneQuantity")) zoneQuantity.Show();
         DrawFeatureDescription("Set Character and Object Quantity automatically per zone (/xivkit quantity).");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        bool poseEnabled = configuration.PoseToolEnabled;
+        ImGui.BeginDisabled(poseWindow?.Busy == true);
+        if (ImGui.Checkbox("LivePose to Mod (Testing)", ref poseEnabled))
+        {
+            configuration.PoseToolEnabled = poseEnabled;
+            if (!poseEnabled) { poseWindow?.Dispose(); poseWindow = null; }
+            SaveSettings();
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.PoseToolEnabled);
+        if (ImGui.Button("Open##LivePoseToMod")) OpenPose();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("Bake saved LivePose offsets into a selected animation and export a local PMP (/jampose). Experimental.");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -508,6 +537,7 @@ public sealed class Plugin : IDalamudPlugin
         guestRemotes.Draw();
         friends.Draw();
         zoneQuantity.Draw();
+        if (configuration.PoseToolEnabled) poseWindow?.Draw();
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -545,6 +575,8 @@ public sealed class Plugin : IDalamudPlugin
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
         if (friendCommandRegistered) commands.RemoveHandler("/jfl");
+        if (poseCommandRegistered) commands.RemoveHandler("/jampose");
+        poseWindow?.Dispose();
         zoneQuantity.Dispose();
         friends.Dispose();
         guestRemotes.Dispose();
@@ -558,6 +590,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public bool HousingEnabled { get; set; } = true;
     public FriendListSettings Friends { get; set; } = new();
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
+    public bool PoseToolEnabled { get; set; } = false;
     public bool GuestRemoteEnabled { get; set; }
     public List<GuestRemoteProfile>? GuestRemotes { get; set; }
     // Read the single-remote settings only when no multi-remote list has been saved.

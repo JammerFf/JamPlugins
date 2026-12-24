@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="PoseTests.cs.txt" />
+    <Compile Include="../XIVKit/Pose/PoseInput.cs" />
+    <Compile Include="../XIVKit/Pose/ModFiles.cs" />
+    <Compile Include="../XIVKit/Pose/AnimationPap.cs" />
+  </ItemGroup>
+</Project>
