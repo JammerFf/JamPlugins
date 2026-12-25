@@ -113,6 +113,47 @@ internal static class ModFiles
             }
         }
     }
+    // The local player's body timeline key identifies common PAPs by their exact
+    // game path. Do not guess by filename, display name, or installed mod priority.
+    internal static string? TimelinePap(string race,string key)
+    {
+        if(!Regex.IsMatch(race,@"^c[0-9]{4}$")||key.Length>180||
+            !Regex.IsMatch(key,@"^[a-z0-9_]+(/[a-z0-9_]+)+$"))return null;
+        var path="chara/human/"+race+"/animation/a0001/bt_common/"+key+".pap";
+        return GamePap(path)?path:null;
+    }
+    internal static string AnimationFamily(string gamePath)
+    {
+        if(!GamePap(gamePath))return "";
+        // Only the explicit start/loop/end naming convention forms a family.
+        foreach(var suffix in new[]{"_start.pap","_loop.pap","_end.pap"})
+            if(gamePath.EndsWith(suffix,StringComparison.Ordinal))return gamePath[..^suffix.Length];
+        return gamePath;
+    }
+    internal static bool SameAnimation(string gamePath,string selected)
+        =>GamePap(gamePath)&&GamePap(selected)&&AnimationFamily(gamePath)==AnimationFamily(selected);
+    internal sealed record AutoAnimation(string ModKey,string GamePath);
+    internal static AutoAnimation? DetectAnimation(string modRoot,IEnumerable<string> modKeys,IEnumerable<string> gamePaths,Func<string,string> resolve,Func<string,List<PapChoice>> read)
+    {
+        var keys=modKeys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var found=new List<AutoAnimation>();
+        foreach(var gamePath in gamePaths.Where(GamePap).Distinct(StringComparer.Ordinal))
+        {
+            string resolved=resolve(gamePath);
+            if(string.IsNullOrEmpty(resolved)||!Path.IsPathFullyQualified(resolved))continue;
+            string relative=Path.GetRelativePath(modRoot,resolved);
+            var first=relative.Split(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)[0];
+            if(!keys.TryGetValue(first,out var key))continue;
+            var folder=Under(modRoot,key);
+            var actual=Path.GetFullPath(resolved);
+            if(IsGeneratedToggleSource(folder,actual))continue;
+            // Confirm the redirect is in the actual winner's own manifest.
+            if(!read(folder).Any(x=>x.GamePath==gamePath&&Path.GetFullPath(x.LocalPath).Equals(actual,StringComparison.OrdinalIgnoreCase)))continue;
+            found.Add(new AutoAnimation(key,gamePath));
+        }
+        // Two unrelated animations or two different winning mods are ambiguous.
+        return found.Count>0&&found.All(x=>x.ModKey.Equals(found[0].ModKey,StringComparison.OrdinalIgnoreCase)&&SameAnimation(x.GamePath,found[0].GamePath))?found[0]:null;
+    }
     internal static void Save(string output,string name,string gamePath,byte[] pap)=>Save(output,name,new Dictionary<string,byte[]>{{gamePath,pap}});
     internal static void Save(string output,string name,IReadOnlyDictionary<string,byte[]> animations)
     {

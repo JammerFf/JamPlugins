@@ -11,6 +11,8 @@ using Dalamud.Plugin.Services;
 using Dalamud.Plugin.Ipc;
 using InstantEdit.Services.Animations;
 using JTweaks;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
+using ActionTimeline = Lumina.Excel.Sheets.ActionTimeline;
 
 namespace JamsPoseTool;
 
@@ -39,7 +41,8 @@ internal sealed class PoseWindow : IDisposable
     List<BoneEdit> edits=[];
     int mod=-1;
     string filter="",posePath="",status="",name="LivePose adjustment";
-    bool open,busy,disposed;
+    bool open,busy,disposed,scanning;
+    string? detectedAnimation;
     string activeRace="",activeStatus="Choose the original mod.";
     public PoseWindow(IDalamudPluginInterface pi,IFramework framework,IDataManager data,ISigScanner scanner,IClientState client,IObjectTable objects,KitConfiguration config,Func<bool> saveSettings)
     {
@@ -55,14 +58,75 @@ internal sealed class PoseWindow : IDisposable
     public bool Busy=>busy;
     public void Show()=>open=true;
     void Try(Action a){try{a();}catch(Exception e){status=e.Message;}}
-    void Refresh()
+    async void Refresh()
     {
-        mods=modList.InvokeFunc().OrderBy(x=>x.Value,StringComparer.OrdinalIgnoreCase).ToArray();
-        mod=-1;maps=[];active=[];edits=[];posePath="";activeRace="";activeStatus="Choose the original mod.";status="";
+        if(busy||disposed)return;
+        busy=true;scanning=true;
+        try
+        {
+            await framework.RunOnFrameworkThread(()=>{
+                if(disposed)return;
+                mods=modList.InvokeFunc().OrderBy(x=>x.Value,StringComparer.OrdinalIgnoreCase).ToArray();
+                mod=-1;maps=[];active=[];edits=[];posePath="";filter="";detectedAnimation=null;activeRace="";activeStatus="Choose the original mod.";status="";
+                if(!client.IsLoggedIn||!penumbraEnabled.InvokeFunc())return;
+                try
+                {
+                    var gamePaths=CurrentAnimationPaths();
+                    var match=ModFiles.DetectAnimation(root.InvokeFunc(),mods.Select(x=>x.Key),gamePaths,p=>resolvePlayer.InvokeFunc(p),ModFiles.List);
+                    if(match!=null)
+                    {
+                        int index=Array.FindIndex(mods,x=>x.Key.Equals(match.ModKey,StringComparison.OrdinalIgnoreCase));
+                        if(index>=0)
+                        {
+                            SelectMod(index,match.GamePath);
+                            if(active.Any(x=>x.GamePath==match.GamePath))
+                            {
+                                status="";
+                                return;
+                            }
+                            mod=-1;maps=[];active=[];detectedAnimation=null;
+                        }
+                    }
+                    status="No unique current animation mod detected. Choose a mod.";
+                }
+                catch(Exception){mod=-1;maps=[];active=[];detectedAnimation=null;status="Could not detect the current animation. Choose a mod.";}
+            });
+        }
+        catch(Exception ex){if(!disposed)status=ex.Message;}
+        finally{scanning=false;busy=false;}
     }
-    void SelectMod(int i)
+    unsafe string[] CurrentAnimationPaths()
     {
-        if(mod!=i){edits=[];posePath="";}
+        var local=objects.LocalPlayer;
+        if(!client.IsLoggedIn||local==null||local.Address==0)return [];
+        var actor=(Character*)local.Address;
+        if(actor->DrawObject==null)return [];
+        var sequencer=&actor->Timeline.TimelineSequencer;
+        if(sequencer->Parent!=actor)return [];
+        // Inspect only the active base and upper-body timeline IDs, no hooks.
+        // Facial, additive, lips, parts and overlay slots are not body poses.
+        uint[] ids=[sequencer->TimelineIds[0],sequencer->TimelineIds[1]];
+        var race=CurrentRace();
+        var sheet=data.GetExcelSheet<ActionTimeline>();
+        var paths=new List<string>();
+        foreach(var id in ids.Where(x=>x!=0).Distinct())
+        {
+            if(!sheet.TryGetRow(id,out var row))continue;
+            var key=row.Key.ToString();
+            var path=ModFiles.TimelinePap(race,key);
+            if(path==null||!data.FileExists(path))continue;
+            // A custom TMB can select a different animation. Do not infer this
+            // mapping when Penumbra also redirects the timeline itself.
+            var tmb="chara/action/"+key+".tmb";
+            if(!data.FileExists(tmb)||!string.Equals(resolvePlayer.InvokeFunc(tmb),tmb,StringComparison.OrdinalIgnoreCase))continue;
+            paths.Add(path);
+        }
+        return paths.Distinct(StringComparer.Ordinal).ToArray();
+    }
+    void SelectMod(int i,string? animation=null)
+    {
+        if(mod!=i||detectedAnimation!=animation){edits=[];posePath="";}
+        detectedAnimation=animation;
         mod=i;maps=[];active=[];activeRace="";activeStatus="Reading selected mod.";status="";
         string dir=ModFiles.Under(root.InvokeFunc(),mods[i].Key);
         maps=ModFiles.List(dir);
@@ -78,7 +142,8 @@ internal sealed class PoseWindow : IDisposable
     List<PapChoice> ResolveActive(string race)
     {
         if(!penumbraEnabled.InvokeFunc())throw new InvalidOperationException("Enable Penumbra first.");
-        return ModFiles.ActiveForRace(maps,race,p=>resolvePlayer.InvokeFunc(p));
+        var resolved=ModFiles.ActiveForRace(detectedAnimation==null?maps:maps.Where(x=>ModFiles.SameAnimation(x.GamePath,detectedAnimation)),race,p=>resolvePlayer.InvokeFunc(p));
+        return detectedAnimation!=null&&!resolved.Any(x=>x.GamePath==detectedAnimation)?[]:resolved;
     }
     void RefreshActive()
     {
@@ -86,7 +151,7 @@ internal sealed class PoseWindow : IDisposable
         try
         {
             activeRace=CurrentRace();active=ResolveActive(activeRace);
-            activeStatus=active.Count==0?"No active files for " + activeRace + ". Enable the original animation mod and disable older LivePose overrides.":active.Count+" active animation file(s) for your character ("+activeRace+"). Every clip will be edited.";
+            activeStatus=active.Count==0?"No active files for " + activeRace + ". Enable the original animation mod and disable older LivePose overrides.":active.Count+" active animation file(s) for your character ("+activeRace+"). Every clip will be edited."+(detectedAnimation==null?"":" Detected: "+Path.GetFileNameWithoutExtension(detectedAnimation)+".");
             status="";
         }
         catch(Exception ex){activeStatus=ex.Message;status="";}
@@ -106,7 +171,7 @@ internal sealed class PoseWindow : IDisposable
         if(ImGui.Begin("Livepose toggles###XIVKitPose",ref open))
         {
             ImGui.TextWrapped("Choose the original mod and its matching .livepose. Uses your active Penumbra settings and edits the whole animation.");
-            if(busy)ImGui.TextWrapped("Baking and checking the animation. Please wait.");
+            if(busy)ImGui.TextWrapped(scanning?"Detecting current animation...":"Baking and checking the animation. Please wait.");
             else
             {
                 if(ImGui.Button("Refresh Penumbra mods"))Try(Refresh);
@@ -141,17 +206,9 @@ internal sealed class PoseWindow : IDisposable
                     dialogs.SaveFileDialog("Save new Penumbra override",".pmp","Jam Pose",".pmp",(ok,path)=>{if(ok)StartActive(path);},ModFiles.DialogFolder(config.PoseExportFolder),true);
                 ImGui.SameLine();
                 ImGui.BeginDisabled(string.IsNullOrWhiteSpace(name));
-                if(ImGui.Button("Add toggle to original mod"))ImGui.OpenPopup("Add LivePose toggle?##jamPoseToggle");
+                if(ImGui.Button("Add toggle to original mod"))StartActive(null,true);
                 ImGui.EndDisabled();
                 ImGui.EndDisabled();
-                if(ImGui.BeginPopupModal("Add LivePose toggle?##jamPoseToggle",ImGuiWindowFlags.AlwaysAutoResize))
-                {
-                    ImGui.TextWrapped("Create a disabled-by-default checkbox in the selected original mod. Original PAPs and options stay intact; its metadata is backed up. This toggle uses the current character and animation options.");
-                    if(mod>=0)ImGui.TextWrapped(mods[mod].Value);
-                    if(ImGui.Button("Create toggle")){ImGui.CloseCurrentPopup();StartActive(null,true);}
-                    ImGui.SameLine();if(ImGui.Button("Cancel"))ImGui.CloseCurrentPopup();
-                    ImGui.EndPopup();
-                }
             }
             if(status.Length>0){ImGui.Separator();ImGui.TextWrapped(status);}
         }

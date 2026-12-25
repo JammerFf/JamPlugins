@@ -65,6 +65,36 @@ A(ModFiles.ActiveForRace(raceChoices,ModFiles.RaceCode(4,1,0),x=>raceChoices.Sin
 A(ModFiles.ActiveForRace(raceChoices,ModFiles.RaceCode(5,1,0),x=>raceChoices.Single(y=>y.GamePath==x).LocalPath).Single().GamePath==roe);
 var loop=path.Replace("idle.pap","idle_loop.pap");var differentRace=path.Replace("c0101","c0201");var candidates=maps.Concat(new[]{new PapChoice("Variant",loop,maps[1].LocalPath),new PapChoice("Other race",differentRace,maps[0].LocalPath),new PapChoice("Shared",path,maps[1].LocalPath)}).ToArray();
 int resolved=0;var picks=ModFiles.ActiveForRace(candidates,"c0101",key=>{resolved++;return maps[1].LocalPath;});A(picks.Count==2);A(resolved==2);A(picks.All(x=>x.LocalPath==maps[1].LocalPath));A(picks.Single(x=>x.GamePath==path).Option.Contains("Shared"));A(ModFiles.ActiveForRace(candidates,"c0101",key=>key).Count==0);A(ModFiles.ActiveForRace(candidates,"c0101",key=>Path.Combine(dir,"other.pap")).Count==0);
+// Automatic detection follows Penumbra's effective exact path and does not
+// search by mod names or unrelated files. Scope all phases of one animation.
+var autoStart=ModFiles.TimelinePap("c0801","emote/pose03_start")!;
+var autoLoop=ModFiles.TimelinePap("c0801","emote/pose03_loop")!;
+var autoEnd=ModFiles.TimelinePap("c0801","emote/pose03_end")!;
+var another=ModFiles.TimelinePap("c0801","emote/pose04_loop")!;
+A(autoLoop=="chara/human/c0801/animation/a0001/bt_common/emote/pose03_loop.pap");
+A(ModFiles.SameAnimation(autoStart,autoLoop));A(ModFiles.SameAnimation(autoEnd,autoLoop));
+A(!ModFiles.SameAnimation(another,autoLoop));A(!ModFiles.SameAnimation(autoLoop.Replace("c0801","c0201"),autoLoop));
+A(!ModFiles.SameAnimation(autoLoop.Replace("emote/","resident/"),autoLoop));
+A(ModFiles.TimelinePap("c0801","../other")==null);A(ModFiles.TimelinePap("bogus","emote/pose03_loop")==null);
+A(ModFiles.TimelinePap("c0801","emote/pose03_loop.pap")==null);A(ModFiles.TimelinePap("c0801","emote//pose03_loop")==null);
+var autoRoot=Path.Combine(dir,"auto-root");
+var left=Path.Combine(autoRoot,"A");var right=Path.Combine(autoRoot,"B");
+var leftPap=Path.Combine(left,"body.pap");var rightPap=Path.Combine(right,"body.pap");
+var leftStart=Path.Combine(left,"start.pap");var leftOther=Path.Combine(left,"other.pap");
+List<PapChoice> ReadAuto(string folder)=>folder==left?[new("Default",autoLoop,leftPap),new("Default",autoStart,leftStart),new("Default",another,leftOther)]:[new("Default",autoLoop,rightPap)];
+var modKeys=new[]{"A","B"};
+var match=ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>rightPap,ReadAuto);
+A(match?.ModKey=="B");A(match?.GamePath==autoLoop);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>leftPap,ReadAuto)?.ModKey=="A");
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>autoLoop,ReadAuto)==null);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>Path.Combine(dir,"outside.pap"),ReadAuto)==null);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>leftOther,ReadAuto)==null);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop,autoStart],p=>p==autoLoop?leftPap:leftStart,ReadAuto)?.ModKey=="A");
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop,autoStart],p=>p==autoLoop?rightPap:leftStart,ReadAuto)==null);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop,another],p=>p==autoLoop?leftPap:leftOther,ReadAuto)==null);
+var generatedPap=Path.Combine(left,"xivkit-livepose-aa","body.pap");
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[autoLoop],_=>generatedPap,_=>[new("Toggle",autoLoop,generatedPap)])==null);
+A(ModFiles.DetectAnimation(autoRoot,modKeys,[],_=>throw new Exception(),ReadAuto)==null);
 var meta=Path.Combine(dir,"meta.json");
 File.WriteAllText(meta,JsonSerializer.Serialize(new{FileVersion=4,Name="Synthetic",DefaultData=new{Files=new Dictionary<string,string>{{path,"a.pap"}}},Groups=new object[]{new{Name="New group",Type="Single",Options=new object[]{new{Name="None"},new{Name="New option",Files=new Dictionary<string,string>{{path,"b.pap"},{path.Replace("c0101","c0201"),"missing.pap"}}}}},new{Name="Combined",Type="Combining",Containers=new[]{new{Name="Both",Files=new Dictionary<string,string>{{path,"b.pap"}}}}}}}));
 var modern=ModFiles.List(dir);A(modern.Count==3);A(modern.Any(m=>m.Option=="Default"));A(modern.Any(m=>m.Option=="New group / New option"));A(modern.Any(m=>m.Option=="Combined / Combination 1 / Both"));A(!modern.Any(m=>m.Option=="Pose / Variant"));A(modern.All(m=>File.Exists(m.LocalPath)));
