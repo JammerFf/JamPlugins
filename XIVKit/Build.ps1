@@ -1,6 +1,6 @@
 # Builds XIVKit using the .NET 10 Roslyn and reference assemblies included with PowerShell 7.6.
 # Alternatively: dotnet build -c Release -p:DalamudLibPath="path-to-Dalamud-API-15"
-param([string]$DalamudPath=(Join-Path $env:APPDATA 'XIVLauncher\addon\Hooks\15.0.4.3'),[string]$OutPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.40'))
+param([string]$DalamudPath=(Join-Path $env:APPDATA 'XIVLauncher\addon\Hooks\15.0.4.3'),[string]$OutPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.41'))
 $ErrorActionPreference='Stop'
 if([Environment]::Version.Major -ne 10){throw 'Use PowerShell with .NET 10 or the dotnet SDK.'}
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'Microsoft.CodeAnalysis.dll'))

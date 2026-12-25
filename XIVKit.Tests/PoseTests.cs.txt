@@ -79,6 +79,36 @@ A(File.ReadAllBytes(Path.Combine(dir,"a.pap")).SequenceEqual(pap));R(()=>ModFile
 var multi=Path.Combine(dir,"multi.pmp");ModFiles.Save(multi,"Batch",new Dictionary<string,byte[]>{{path,output},{loop,pap}});
 using(var z=ZipFile.OpenRead(multi)){A(z.Entries.Count==4);using var s=z.GetEntry("default_mod.json")!.Open();using var d=JsonDocument.Parse(s);var files=d.RootElement.GetProperty("Files");var f1=files.GetProperty(path).GetString()!;var f2=files.GetProperty(loop).GetString()!;A(f1!=f2);using var p1=z.GetEntry(f1)!.Open();using var mem1=new MemoryStream();p1.CopyTo(mem1);A(mem1.ToArray().SequenceEqual(output));using var p2=z.GetEntry(f2)!.Open();using var mem2=new MemoryStream();p2.CopyTo(mem2);A(mem2.ToArray().SequenceEqual(pap));}
 R(()=>ModFiles.Save(Path.Combine(dir,"invalidmulti.pmp"),"Invalid",new Dictionary<string,byte[]>{{path,pap},{"../invalid.pap",output}}));A(!File.Exists(Path.Combine(dir,"invalidmulti.pmp")));
+// A real Penumbra v4 checkbox, using only a synthetic temporary mod.
+var fixture=Path.Combine(dir,"toggle-fixture");var backups=Path.Combine(dir,"toggle-backups");Directory.CreateDirectory(fixture);Directory.CreateDirectory(backups);
+var manifest=Path.Combine(fixture,"meta.json");var originalPap=Path.Combine(fixture,"original.pap");File.WriteAllBytes(originalPap,pap);
+string fixtureId=Guid.NewGuid().ToString(),originalGroupId=Guid.NewGuid().ToString(),originalOptionId=Guid.NewGuid().ToString();
+File.WriteAllText(manifest,JsonSerializer.Serialize(new{FileVersion=4,Identifier=fixtureId,Name="Synthetic",Author="Test",Opaque=new{Value=42},DefaultData=new{Files=new Dictionary<string,string>{{path,"original.pap"}}},Groups=new[]{new{Type="Single",Id=originalGroupId,Name="Original group",Priority=7,DefaultSettings=0,Options=new[]{new{Id=originalOptionId,Name="Original option",Files=new Dictionary<string,string>{{path,"original.pap"}}}}}}}));
+var snapshot=ModFiles.ToggleManifest(fixture);var newFiles=new Dictionary<string,byte[]>{{path,output},{loop,pap}};
+var receipt=ModFiles.AddToggle(fixture,snapshot,"Test edit",newFiles,backups,group=>{using var md=JsonDocument.Parse(File.ReadAllBytes(manifest));return md.RootElement.GetProperty("Groups").EnumerateArray().Any(g=>g.GetProperty("Name").GetString()==group);});
+A(File.ReadAllBytes(receipt.BackupPath).SequenceEqual(snapshot));A(File.ReadAllBytes(originalPap).SequenceEqual(pap));A(receipt.GroupName=="LivePose: Test edit");
+using(var oldMeta=JsonDocument.Parse(snapshot))using(var newMeta=JsonDocument.Parse(File.ReadAllBytes(manifest)))
+{
+ var old=oldMeta.RootElement;var current=newMeta.RootElement;var gs=current.GetProperty("Groups");A(gs.GetArrayLength()==2);
+ foreach(var field in old.EnumerateObject().Where(f=>f.Name!="Groups"&&f.Name!="LastWrite"))A(JsonElement.DeepEquals(field.Value,current.GetProperty(field.Name)));
+ A(JsonElement.DeepEquals(old.GetProperty("Groups")[0],gs[0]));var added=gs[1];A(added.GetProperty("Type").GetString()=="Multi");A(added.GetProperty("DefaultSettings").GetInt32()==0);A(added.GetProperty("Priority").GetInt32()==8);A(Guid.TryParse(added.GetProperty("Id").GetString(),out var addedId)&&addedId!=Guid.Parse(originalGroupId));
+ var option=added.GetProperty("Options")[0];A(option.GetProperty("Name").GetString()=="Use LivePose");var addedFiles=option.GetProperty("Files");A(addedFiles.EnumerateObject().Count()==2);
+ foreach(var f in addedFiles.EnumerateObject()){var fp=ModFiles.Under(fixture,f.Value.GetString()!);A(File.ReadAllBytes(fp).SequenceEqual(newFiles[f.Name]));A(ModFiles.IsGeneratedToggleSource(fixture,fp));}
+}
+A(!ModFiles.IsGeneratedToggleSource(fixture,originalPap));A(ModFiles.List(fixture).Count==4);A(ModFiles.DialogFolder(fixture)==Path.GetFullPath(fixture));A(ModFiles.DialogFolder("relative") is null);A(ModFiles.DialogFolder(Path.Combine(fixture,"missing")) is null);A(ModFiles.DialogFolder("") is null);
+var beforeDuplicate=ModFiles.ToggleManifest(fixture);var dup=ModFiles.AddToggle(fixture,beforeDuplicate,"Test edit",newFiles,backups,_=>true);A(dup.GroupName=="LivePose: Test edit (2)");
+using(var md=JsonDocument.Parse(File.ReadAllBytes(manifest))){A(md.RootElement.GetProperty("Groups")[2].GetProperty("Priority").GetInt32()==9);}
+var beforeFailure=ModFiles.ToggleManifest(fixture);int dirs=Directory.EnumerateDirectories(fixture).Count();int restoreCalls=0;
+R(()=>ModFiles.AddToggle(fixture,beforeFailure,"Rollback",newFiles,backups,g=>{if(g==null){restoreCalls++;return true;}return false;}));A(restoreCalls==1);A(File.ReadAllBytes(manifest).SequenceEqual(beforeFailure));A(Directory.EnumerateDirectories(fixture).Count()==dirs);A(File.ReadAllBytes(originalPap).SequenceEqual(pap));
+R(()=>ModFiles.AddToggle(fixture,snapshot,"Stale",newFiles,backups,_=>true));A(File.ReadAllBytes(manifest).SequenceEqual(beforeFailure));A(Directory.EnumerateDirectories(fixture).Count()==dirs);
+R(()=>ModFiles.AddToggle(fixture,beforeFailure,"Bad",new Dictionary<string,byte[]>{{"../broken.pap",output}},backups,_=>true));A(File.ReadAllBytes(manifest).SequenceEqual(beforeFailure));
+R(()=>ModFiles.AddToggle(fixture,beforeFailure,"Concurrent edit",newFiles,backups,g=>{if(g!=null){var text=File.ReadAllText(manifest).Replace("Synthetic","Changed externally");File.WriteAllText(manifest,text);}return false;}));A(File.ReadAllText(manifest).Contains("Changed externally"));A(Directory.EnumerateDirectories(fixture).Count()==dirs+1);
+File.WriteAllText(manifest,"""{"FileVersion":3,"Name":"Legacy"}""");R(()=>ModFiles.ToggleManifest(fixture));
+// All test directories were created under this unique fixture. Remove only our test files.
+foreach(var sub in Directory.EnumerateDirectories(fixture)){
+ A(Path.GetFullPath(sub).StartsWith(Path.GetFullPath(fixture)+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase));
+ A(Path.GetFileName(sub).StartsWith("xivkit-livepose-",StringComparison.Ordinal));foreach(var f in Directory.EnumerateFiles(sub))File.Delete(f);Directory.Delete(sub);}
+foreach(var f in Directory.EnumerateFiles(fixture))File.Delete(f);Directory.Delete(fixture);foreach(var f in Directory.EnumerateFiles(backups))File.Delete(f);Directory.Delete(backups);
 }finally{foreach(var path in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly)) File.Delete(path); Directory.Delete(dir);}Console.WriteLine(n+" Pose tests passed.");
 }
 }

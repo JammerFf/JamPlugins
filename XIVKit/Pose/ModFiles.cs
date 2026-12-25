@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text;
 using System.IO.Compression;
 using System.Text.RegularExpressions;
 namespace JamsPoseTool;
@@ -139,5 +141,132 @@ internal static class ModFiles
             }
             File.Move(temporary,output,false);
         }finally{if(File.Exists(temporary))File.Delete(temporary);}
+    }
+    internal static string? DialogFolder(string? path)
+    {
+        if(string.IsNullOrWhiteSpace(path))return null;
+        try{return Path.IsPathFullyQualified(path)&&Directory.Exists(path)?Path.GetFullPath(path):null;}
+        catch{return null;}
+    }
+    internal static byte[] ToggleManifest(string folder)
+    {
+        if(!Directory.Exists(folder)||(File.GetAttributes(folder)&FileAttributes.ReparsePoint)!=0)
+            throw new InvalidDataException("Choose a normal installed mod folder.");
+        var path=Under(folder,"meta.json");
+        if(!File.Exists(path)||new FileInfo(path).Length>32_000_000)throw new InvalidDataException("Missing or oversized mod metadata.");
+        var bytes=File.ReadAllBytes(path);
+        _=ParseToggleManifest(bytes);
+        return bytes;
+    }
+    static JsonObject ParseToggleManifest(byte[] bytes)
+    {
+        var meta=JsonNode.Parse(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF')) as JsonObject
+            ?? throw new InvalidDataException("Invalid mod metadata.");
+        if(meta["FileVersion"]?.GetValue<int>()!=4||!Guid.TryParse(meta["Identifier"]?.GetValue<string>(),out var id)||id==Guid.Empty)
+            throw new InvalidDataException("Add toggle requires a Penumbra v4 mod with a stable identifier. Reload the original mod in Penumbra first.");
+        if(meta["Groups"]!=null&&meta["Groups"] is not JsonArray)throw new InvalidDataException("Invalid mod groups.");
+        return meta;
+    }
+    internal static bool IsGeneratedToggleSource(string folder,string path)
+    {
+        var rel=Path.GetRelativePath(folder,path);
+        return rel.Split(Path.DirectorySeparatorChar,Path.AltDirectorySeparatorChar)[0].StartsWith("xivkit-livepose-",StringComparison.OrdinalIgnoreCase);
+    }
+    internal sealed record ToggleResult(string GroupName,string BackupPath);
+    // Penumbra v4 loads groups in descending priority (reverse order for equal priorities).
+    // Appending a one-option Multi group with a higher priority and default mask 0 gives
+    // a real unchecked checkbox; the existing group's redirections are unchanged when off.
+    // Only the explicitly selected mod metadata changes; all original PAPs remain untouched.
+    internal static ToggleResult AddToggle(string folder,byte[] expectedManifest,string label,IReadOnlyDictionary<string,byte[]> animations,string backupRoot,Func<string?,bool> reload)
+    {
+        if(animations.Count is <1 or >32||animations.Values.Sum(x=>(long)x.Length)>64L*1024*1024)
+            throw new InvalidDataException("Toggle requires 1-32 animation files, at most 64 MiB total.");
+        foreach(var (gamePath,pap) in animations)
+        {
+            if(!GamePap(gamePath))throw new InvalidDataException("Not a supported human animation path.");
+            _=new InstantEdit.Services.Animations.AnimationPap(pap);
+        }
+        label=label.Trim();
+        if(label.Length is <1 or >140||label.Any(char.IsControl))throw new InvalidDataException("Choose a valid toggle name.");
+        var metaPath=Under(folder,"meta.json");
+        var before=ToggleManifest(folder);
+        if(!before.SequenceEqual(expectedManifest))throw new IOException("The original mod changed during export. Refresh and try again.");
+        var meta=ParseToggleManifest(before);
+        var groups=meta["Groups"] as JsonArray;
+        if(groups==null){groups=new JsonArray();meta["Groups"]=groups;}
+        if(groups.Count>=256)throw new InvalidDataException("Too many mod groups.");
+        var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);int highest=0;
+        foreach(var group in groups)
+        {
+            if(group is not JsonObject||group["Name"]?.GetValue<string>() is not string existing||!names.Add(existing))
+                throw new InvalidDataException("Existing mod group names are invalid or ambiguous.");
+            highest=Math.Max(highest,group["Priority"]?.GetValue<int>()??0);
+        }
+        if(highest==int.MaxValue)throw new InvalidDataException("Mod groups already use the highest possible priority.");
+        string baseName=label.Contains("LivePose",StringComparison.OrdinalIgnoreCase)?label:"LivePose: "+label;
+        string groupName=baseName;int suffix=2;
+        while(names.Contains(groupName))groupName=baseName+" ("+(suffix++)+")";
+        string tag=Guid.NewGuid().ToString("N"),relativeFolder="xivkit-livepose-"+tag;
+        string generatedDir=Under(folder,relativeFolder),temporary=Under(folder,"xivkit-meta-"+tag+".tmp");
+        if(Directory.Exists(generatedDir)||File.Exists(generatedDir)||File.Exists(temporary))throw new IOException("Generated path already exists. Try again.");
+        var redirects=new JsonObject();var files=new List<(string Path,byte[] Data)>();int number=0;
+        foreach(var (path,bytes) in animations.OrderBy(x=>x.Key,StringComparer.Ordinal))
+        {
+            string rel=relativeFolder+"/edited_"+(++number).ToString("D3",System.Globalization.CultureInfo.InvariantCulture)+".pap";
+            redirects[path]=rel;files.Add((Under(folder,rel),bytes));
+        }
+        groups.Add(new JsonObject{["Type"]="Multi",["Id"]=Guid.NewGuid().ToString(),["Name"]=groupName,
+            ["Description"]="Local LivePose edit of the selected animation configuration. Disable before changing the original animation options or creating another edit.",
+            ["Priority"]=highest+1,["DefaultSettings"]=0,["Options"]=new JsonArray(new JsonObject{["Id"]=Guid.NewGuid().ToString(),["Name"]="Use LivePose",["Files"]=redirects})});
+        meta["LastWrite"]=DateTime.UtcNow.ToString("O",System.Globalization.CultureInfo.InvariantCulture);
+        byte[] after=JsonSerializer.SerializeToUtf8Bytes(meta,new JsonSerializerOptions{WriteIndented=true});
+        _=ParseToggleManifest(after);
+        Directory.CreateDirectory(backupRoot);
+        string backup=Path.Combine(backupRoot,tag+".meta.json");
+        WriteNew(backup,before);
+        bool committed=false,keepGenerated=false,restored=false;
+        var created=new List<string>();
+        try
+        {
+            Directory.CreateDirectory(generatedDir);
+            foreach(var (path,bytes) in files){WriteNew(path,bytes);created.Add(path);}
+            WriteNew(temporary,after);
+            if(!ToggleManifest(folder).SequenceEqual(before))throw new IOException("The original mod changed during export. Refresh and try again.");
+            File.Replace(temporary,metaPath,null);committed=true;keepGenerated=true;
+            if(!reload(groupName))throw new IOException("Penumbra did not confirm the new toggle.");
+            return new(groupName,backup);
+        }
+        catch(Exception ex)
+        {
+            if(committed)
+            {
+                try
+                {
+                    // Do not overwrite another edit made after the transaction.
+                    if(!File.Exists(metaPath)||!File.ReadAllBytes(metaPath).SequenceEqual(after))
+                        throw new IOException("Mod metadata changed after the reload; automatic rollback was not attempted.");
+                    WriteNew(temporary,before);File.Replace(temporary,metaPath,null);restored=true;keepGenerated=false;
+                    if(!reload(null))throw new IOException("Original metadata restored. Reload the mod manually in Penumbra.");
+                }
+                catch(Exception rollback){throw new IOException(ex.Message+" "+rollback.Message+" Original metadata backup: "+backup,ex);}
+            }
+            throw new IOException(ex.Message+(restored?" Original metadata restored.":"")+" Backup: "+backup,ex);
+        }
+        finally
+        {
+            // Delete only this transaction's files; never recursively delete an original mod.
+            if(File.Exists(temporary))File.Delete(temporary);
+            if(!keepGenerated)
+            {
+                foreach(var path in created)if(File.Exists(path))File.Delete(path);
+                if(Directory.Exists(generatedDir)&&!Directory.EnumerateFileSystemEntries(generatedDir).Any())Directory.Delete(generatedDir);
+            }
+        }
+        static void WriteNew(string path,byte[] bytes)
+        {
+            bool opened=false;
+            try{using var stream=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None);opened=true;stream.Write(bytes);stream.Flush(true);}
+            catch{if(opened&&File.Exists(path))File.Delete(path);throw;}
+        }
     }
 }

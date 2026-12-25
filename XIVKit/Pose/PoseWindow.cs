@@ -9,6 +9,7 @@ using Dalamud.Plugin;
 using Dalamud.Plugin.Services;
 using Dalamud.Plugin.Ipc;
 using InstantEdit.Services.Animations;
+using JTweaks;
 
 namespace JamsPoseTool;
 
@@ -26,6 +27,10 @@ internal sealed class PoseWindow : IDisposable
     readonly ICallGateSubscriber<Dictionary<string,string>> modList;
     readonly ICallGateSubscriber<string,string> resolvePlayer;
     readonly ICallGateSubscriber<bool> penumbraEnabled;
+    readonly ICallGateSubscriber<string,string,int> reloadMod;
+    readonly ICallGateSubscriber<string,string,IReadOnlyDictionary<string,(string[],int)>?> availableSettings;
+    readonly KitConfiguration config;
+    readonly Func<bool> saveSettings;
 
     KeyValuePair<string,string>[] mods=[];
     List<PapChoice> maps=[];
@@ -37,13 +42,15 @@ internal sealed class PoseWindow : IDisposable
     string filter="",mapFilter="",posePath="",skeletonPath="",skeletonOverride="",status="Refresh mods to begin.",name="LivePose adjustment";
     bool open,busy,ack,disposed,manual;
     string activeRace="",activeStatus="Choose the original mod.";
-    public PoseWindow(IDalamudPluginInterface pi,IFramework framework,IDataManager data,ISigScanner scanner,IClientState client,IObjectTable objects)
+    public PoseWindow(IDalamudPluginInterface pi,IFramework framework,IDataManager data,ISigScanner scanner,IClientState client,IObjectTable objects,KitConfiguration config,Func<bool> saveSettings)
     {
-        this.pi=pi;this.framework=framework;this.data=data;this.scanner=scanner;this.client=client;this.objects=objects;
+        this.pi=pi;this.framework=framework;this.data=data;this.scanner=scanner;this.client=client;this.objects=objects;this.config=config;this.saveSettings=saveSettings;
         root=pi.GetIpcSubscriber<string>("Penumbra.GetModDirectory");
         modList=pi.GetIpcSubscriber<Dictionary<string,string>>("Penumbra.GetModList");
         resolvePlayer=pi.GetIpcSubscriber<string,string>("Penumbra.ResolvePlayerPath");
         penumbraEnabled=pi.GetIpcSubscriber<bool>("Penumbra.GetEnabledState");
+        reloadMod=pi.GetIpcSubscriber<string,string,int>("Penumbra.ReloadMod.V5");
+        availableSettings=pi.GetIpcSubscriber<string,string,IReadOnlyDictionary<string,(string[],int)>?>("Penumbra.GetAvailableModSettings.V5");
 
     }
     public bool Busy=>busy;
@@ -157,22 +164,52 @@ internal sealed class PoseWindow : IDisposable
                     if(skeletonOverride.Length>0){ImGui.TextWrapped(Path.GetFileName(skeletonOverride));ImGui.SameLine();if(ImGui.SmallButton("Use game skeleton")){skeletonOverride="";ack=false;}}
                 }
                 }
+                DrawFolders();
                 if(ImGui.Button("Choose LivePose"))
-                    dialogs.OpenFileDialog("Choose saved Heels LivePose",".livepose",(ok,path)=>{if(ok)Try(()=>ChoosePose(path));});
+                    dialogs.OpenFileDialog("Choose saved Heels LivePose",".livepose",(ok,paths)=>{if(ok&&paths.Count==1)Try(()=>ChoosePose(paths[0]));},1,ModFiles.DialogFolder(config.PoseImportFolder),true);
                 if(posePath.Length>0)ImGui.TextWrapped(Path.GetFileName(posePath));
                 if(edits.Count>0&&ImGui.CollapsingHeader(edits.Count+" edited bones##poseBones"))foreach(var e in edits)ImGui.BulletText(e.Name+(PoseInput.Protected(e.Name)?" (protected)":e.Slot!=0||e.Partial!=0?" (skipped non-body)":e.Stacks.Any(s=>s.Ik && s.Position.LengthSquared()>1e-12f)?" (positional IK unsupported)":""));
-                ImGui.InputText("New mod name",ref name,140);
+                ImGui.InputText("Export / toggle name",ref name,140);
                 ImGui.TextWrapped("Head, neck and root offsets are excluded. LivePose does not store its source animation.");
                 ImGui.Checkbox("This LivePose matches the animation",ref ack);
                 ImGui.BeginDisabled(!ack||(manual?source==null:active.Count==0)||edits.Count==0||string.IsNullOrWhiteSpace(name)||!client.IsLoggedIn);
                 if(ImGui.Button("Export local .pmp"))
-                    dialogs.SaveFileDialog("Save new Penumbra override",".pmp","Jam Pose",".pmp",(ok,path)=>{if(ok){if(manual)Start(path);else StartActive(path);}});
+                    dialogs.SaveFileDialog("Save new Penumbra override",".pmp","Jam Pose",".pmp",(ok,path)=>{if(ok){if(manual)Start(path);else StartActive(path);}},ModFiles.DialogFolder(config.PoseExportFolder),true);
+                ImGui.SameLine();
+                ImGui.BeginDisabled(manual||mod<0);
+                if(ImGui.Button("Add toggle to original mod"))ImGui.OpenPopup("Add LivePose toggle?##jamPoseToggle");
                 ImGui.EndDisabled();
-                ImGui.TextWrapped("Import the new pack above the original mod. Turn off the original LivePose offset before testing. Native Havok baking is experimental; use trusted files.");
+                ImGui.EndDisabled();
+                if(ImGui.BeginPopupModal("Add LivePose toggle?##jamPoseToggle",ImGuiWindowFlags.AlwaysAutoResize))
+                {
+                    ImGui.TextWrapped("Create a disabled-by-default checkbox in the selected original mod. Original PAPs and options stay intact; its metadata is backed up. This toggle uses the current character and animation options.");
+                    if(mod>=0)ImGui.TextWrapped(mods[mod].Value);
+                    if(ImGui.Button("Create toggle")){ImGui.CloseCurrentPopup();StartActive(null,true);}
+                    ImGui.SameLine();if(ImGui.Button("Cancel"))ImGui.CloseCurrentPopup();
+                    ImGui.EndPopup();
+                }
+                ImGui.TextWrapped("For a separate PMP, import it above the original mod. For a toggle, enable the new checkbox in Penumbra. Disable the same Heels offset before testing. Native baking is experimental.");
+                if(manual)ImGui.TextDisabled("Add toggle uses active Penumbra configuration, not manual file selection.");
             }
             ImGui.Separator();ImGui.TextWrapped(status);
         }
         ImGui.End();if(!busy)dialogs.Draw();
+    }
+    void DrawFolders()
+    {
+        if(!ImGui.CollapsingHeader("Default folders##poseFolders"))return;
+        ImGui.TextWrapped("Heels poses: "+(string.IsNullOrEmpty(config.PoseImportFolder)?"Last used folder":config.PoseImportFolder));
+        if(ImGui.Button("Choose import folder"))dialogs.OpenFolderDialog("Choose default Heels pose folder",(ok,path)=>{if(ok)Try(()=>SetFolder(path,true));},ModFiles.DialogFolder(config.PoseImportFolder),true);
+        ImGui.SameLine();if(ImGui.SmallButton("Clear##poseImportFolder"))SetFolder("",true);
+        ImGui.TextWrapped("PMP exports: "+(string.IsNullOrEmpty(config.PoseExportFolder)?"Last used folder":config.PoseExportFolder));
+        if(ImGui.Button("Choose export folder"))dialogs.OpenFolderDialog("Choose default PMP export folder",(ok,path)=>{if(ok)Try(()=>SetFolder(path,false));},ModFiles.DialogFolder(config.PoseExportFolder),true);
+        ImGui.SameLine();if(ImGui.SmallButton("Clear##poseExportFolder"))SetFolder("",false);
+    }
+    void SetFolder(string path,bool import)
+    {
+        var value=path.Length==0?"":ModFiles.DialogFolder(path)??throw new InvalidDataException("Choose an existing folder.");
+        if(import)config.PoseImportFolder=value;else config.PoseExportFolder=value;
+        status=saveSettings()?"Default folder saved.":"Folder set for this session only.";
     }
     async void Start(string output)
     {
@@ -199,20 +236,31 @@ internal sealed class PoseWindow : IDisposable
         catch(Exception ex){if(!disposed)status="Not exported: "+ex.Message;}
         finally{busy=false;}
     }
-    async void StartActive(string output)
+    async void StartActive(string? output,bool addToggle=false)
     {
         if(busy||!ack||disposed||manual||mod<0||active.Count==0||edits.Count==0||!client.IsLoggedIn)return;
         busy=true;status="Checking active Penumbra configuration.";
         var selected=active.ToList();var race=activeRace;var offsetList=edits.ToList();var modName=name.Trim();
+        var modKey=mods[mod].Key;string? modDir=null;byte[]? originalManifest=null;
         try
         {
-            if(File.Exists(output))throw new IOException("Please use a new .pmp path; no files are overwritten.");
-            if(!output.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Output must be a .pmp.");
+            if(!addToggle)
+            {
+                if(string.IsNullOrEmpty(output)||File.Exists(output))throw new IOException("Please use a new .pmp path; no files are overwritten.");
+                if(!output.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Output must be a .pmp.");
+            }
             if(selected.Count>32)throw new InvalidDataException("Too many active animation files; use manual selection for this mod.");
             // Confirm the same game path and actual effective mod file immediately before the explicit export.
             await framework.RunOnFrameworkThread(()=>{
                 if(disposed||!client.IsLoggedIn||CurrentRace()!=race||!ResolveActive(race).SequenceEqual(selected))
                     throw new InvalidOperationException("Your character or active Penumbra settings changed. Refresh and confirm again.");
+                if(addToggle)
+                {
+                    if(availableSettings.InvokeFunc(modKey,"")==null)throw new InvalidOperationException("Cannot read the selected original mod's settings through Penumbra.");
+                    modDir=ModFiles.Under(root.InvokeFunc(),modKey);
+                    if(selected.Any(x=>ModFiles.IsGeneratedToggleSource(modDir,x.LocalPath)))throw new InvalidOperationException("Disable existing LivePose toggles before adding a new edit.");
+                    originalManifest=ModFiles.ToggleManifest(modDir);
+                }
             });
             var inputs=await Task.Run(()=>{
                 var list=new List<(PapChoice Choice,byte[] Bytes,AnimationPap Pap)>();long total=0;int clips=0;
@@ -257,8 +305,31 @@ internal sealed class PoseWindow : IDisposable
                 generated.Add(input.Choice.GamePath,bytes);
             }
             if(disposed)return;
-            await Task.Run(()=>ModFiles.Save(output,modName,generated));
-            status=$"Saved local PMP with {generated.Count} animation file(s), {done} clip(s). Import above the original mod.";
+            if(!addToggle)
+            {
+                await Task.Run(()=>ModFiles.Save(output!,modName,generated));
+                status=$"Saved local PMP with {generated.Count} animation file(s), {done} clip(s). Import above the original mod.";
+            }
+            else
+            {
+                status="Adding the new disabled-by-default toggle to the original mod.";
+                var receipt=await framework.RunOnFrameworkThread(()=>{
+                    if(disposed||!client.IsLoggedIn||CurrentRace()!=race||!ResolveActive(race).SequenceEqual(selected)||modDir!=ModFiles.Under(root.InvokeFunc(),modKey))
+                        throw new InvalidOperationException("The original mod or active settings changed. Refresh and confirm again.");
+                    foreach(var input in inputs)if(!File.ReadAllBytes(input.Choice.LocalPath).SequenceEqual(input.Bytes))throw new IOException("A source animation changed during baking.");
+                    bool Reload(string? group)
+                    {
+                        if(reloadMod.InvokeFunc(modKey,"")!=0)return false;
+                        var settings=availableSettings.InvokeFunc(modKey,"");
+                        return settings!=null&&(group==null||settings.TryGetValue(group,out var option)&&option.Item2==1&&option.Item1.Contains("Use LivePose"));
+                    }
+                    return ModFiles.AddToggle(modDir!,originalManifest!,modName,generated,Path.Combine(pi.GetPluginConfigDirectory(),"pose-backups"),Reload);
+                });
+                if(disposed)return;
+                ack=false;
+                await framework.RunOnFrameworkThread(()=>{maps=ModFiles.List(modDir!);RefreshActive();});
+                status=$"Added '{receipt.GroupName}' to the original mod. Enable its Use LivePose checkbox in Penumbra. Original animation files unchanged. Metadata backup: {receipt.BackupPath}";
+            }
         }
         catch(Exception ex){if(!disposed){ack=false;status="Not exported: "+ex.Message;}}
         finally{busy=false;}

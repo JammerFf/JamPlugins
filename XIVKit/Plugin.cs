@@ -54,8 +54,8 @@ public sealed class Plugin : IDalamudPlugin
         this.commands = commands;
         this.chat = chat;
         this.log = log;
-        createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects);
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
+        createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;
@@ -482,7 +482,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.BeginDisabled(!configuration.PoseToolEnabled);
         if (ImGui.Button("Open##LivePoseToMod")) OpenPose();
         ImGui.EndDisabled();
-        DrawFeatureDescription("Bake saved LivePose offsets into a selected animation and export a local PMP (/jampose). Experimental.");
+        DrawFeatureDescription("Bake saved LivePose offsets into a selected animation, export a local PMP or add a toggle to the original mod (/jampose). Experimental.");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -591,6 +591,8 @@ public sealed class KitConfiguration : IPluginConfiguration
     public FriendListSettings Friends { get; set; } = new();
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
     public bool PoseToolEnabled { get; set; } = false;
+    public string PoseImportFolder { get; set; } = "";
+    public string PoseExportFolder { get; set; } = "";
     public bool GuestRemoteEnabled { get; set; }
     public List<GuestRemoteProfile>? GuestRemotes { get; set; }
     // Read the single-remote settings only when no multi-remote list has been saved.
