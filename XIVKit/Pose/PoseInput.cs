@@ -46,15 +46,15 @@ internal static class PoseInput
         if(edits.Count==0)throw new InvalidDataException("This LivePose has no edits.");
         return edits;
     }
-    // Older game animations use the model-qualified root name while current base SKLBs use n_root.
+    // Older game animations use the model-qualified root name while current base SKLBs can use n_root or skeleton.
     // Only the base skeleton fetched for the PAP's own model may use this narrow alias.
     internal static bool SkeletonNameMatches(string? binding, string? skeleton, string? root, ushort model, bool automaticBase, bool completeTracks)
     {
         if(!string.IsNullOrEmpty(binding)&&binding==skeleton)return true;
         if(!automaticBase||root!="n_root"||model is <1 or >9999)return false;
         string legacy="c"+model.ToString("D4",System.Globalization.CultureInfo.InvariantCulture)+"_0:mdl:n_root";
-        if(skeleton!="n_root"&&skeleton!=legacy)return false;
-        if(binding=="n_root"||binding==legacy)return true;
+        if(skeleton!="n_root"&&skeleton!="skeleton"&&skeleton!=legacy)return false;
+        if(binding=="n_root"||binding=="skeleton"||binding==legacy)return true;
         // Unnamed author exports have no identity beyond the exact source model header.
         // Accept only a complete, validated base-bone binding; never guess a partial rig.
         return string.IsNullOrEmpty(binding)&&completeTracks;

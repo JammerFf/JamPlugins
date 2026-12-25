@@ -42,7 +42,7 @@ internal static unsafe class Bake
         var sampleBinding=SamplingBinding(arena,binding,skel);
         AnimationNative.Sampler.Validate(skel,sampleBinding);
         if(!PoseInput.SkeletonNameMatches(binding->OriginalSkeletonName.String,skel->Name.String,skel->Bones[0].Name.String,pap.ModelId,automaticBase,tracks==n))
-            throw new InvalidDataException($"Source skeleton name doesn't match this animation (PAP c{pap.ModelId:D4}: '{binding->OriginalSkeletonName.String ?? "<unnamed>"}', SKLB: '{skel->Name.String ?? "<unnamed>"}'; {tracks}/{n} bone tracks).");
+            throw new InvalidDataException($"Source skeleton name doesn't match this animation (PAP c{pap.ModelId:D4}: '{binding->OriginalSkeletonName.String ?? "<unnamed>"}', SKLB: '{skel->Name.String ?? "<unnamed>"}'; root '{skel->Bones[0].Name.String}'; {tracks}/{n} bone tracks).");
         var mapped=new bool[n];for(int t=0;t<tracks;t++)mapped[sampleBinding->TransformTrackToBoneIndices[t]]=true;
         var names=new Dictionary<string,int>(StringComparer.Ordinal);var protectedBones=new bool[n];
         for(int i=0;i<n;i++)
