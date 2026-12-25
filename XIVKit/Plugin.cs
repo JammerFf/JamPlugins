@@ -54,7 +54,7 @@ public sealed class Plugin : IDalamudPlugin
         this.commands = commands;
         this.chat = chat;
         this.log = log;
-        createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client);
+        createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects);
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);

@@ -12,13 +12,13 @@ internal static unsafe class Bake
 {
     // Private loaded animation graph, never the active actor's pose.
     // The game-thread caller explicitly triggers this operation.
-    internal static byte[] Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory)
+    internal static byte[] Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory, bool allEntries=false)
     {
         native.EnsureAvailable();
         var pap=new AnimationPap(input);
         if(pap.ModelType!=0 || entryIndex<0 || entryIndex>=pap.Entries.Length)throw new InvalidDataException("Choose a human body animation.");
         int index=pap.Entries[entryIndex].Binding;
-        if(pap.Entries.Count(x=>x.Binding==index)!=1)throw new InvalidDataException("Multiple PAP entries share this clip; not safe to edit in this build.");
+        if(!allEntries&&pap.Entries.Count(x=>x.Binding==index)!=1)throw new InvalidDataException("Multiple PAP entries share this clip; use active configuration to edit all entries.");
         Directory.CreateDirectory(workDirectory);
         string file=Path.Combine(workDirectory,Guid.NewGuid().ToString("N")+".hkx"), motion=Path.Combine(workDirectory,Guid.NewGuid().ToString("N")+".hkx");
         using var doc=new AnimationNative.Document(pap.Havok);

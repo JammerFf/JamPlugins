@@ -21,6 +21,28 @@ internal static class ModFiles
         return abs;
     }
     internal static bool GamePap(string path)=>Regex.IsMatch(path,@"^chara/human/c[0-9]{4}/[a-z0-9_/]+\.pap$",RegexOptions.CultureInvariant) && !path.Contains("//");
+    internal static string RaceCode(int race,int gender,int tribe)
+    {
+        if(gender is <0 or >1||race is <1 or >8)throw new InvalidDataException("Unsupported character race or gender.");
+        int baseId=race==1?(tribe==2?301:101):(race*2+1)*100+1;
+        return "c"+(baseId+gender*100).ToString("D4",System.Globalization.CultureInfo.InvariantCulture);
+    }
+    // Resolve through Penumbra, rather than guessing which of the option-group
+    // redirects wins. Ignore vanilla, other mods, and paths for different races.
+    internal static List<PapChoice> ActiveForRace(IEnumerable<PapChoice> candidates,string race,Func<string,string> resolve)
+    {
+        var prefix="chara/human/"+race+"/";
+        var result=new List<PapChoice>();
+        foreach(var group in candidates.Where(x=>x.GamePath.StartsWith(prefix,StringComparison.Ordinal)).GroupBy(x=>x.GamePath,StringComparer.Ordinal))
+        {
+            var actual=resolve(group.Key);
+            if(string.IsNullOrEmpty(actual)||!Path.IsPathFullyQualified(actual))continue;
+            var full=Path.GetFullPath(actual);
+            var matches=group.Where(x=>Path.GetFullPath(x.LocalPath).Equals(full,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(matches.Length>0)result.Add(matches[0] with { Option=string.Join(" / ",matches.Select(x=>x.Option).Distinct(StringComparer.Ordinal)) });
+        }
+        return result.OrderBy(x=>x.GamePath,StringComparer.Ordinal).ToList();
+    }
     internal static List<PapChoice> List(string folder)
     {
         var list=new List<PapChoice>();
@@ -82,10 +104,15 @@ internal static class ModFiles
             }
         }
     }
-    internal static void Save(string output,string name,string gamePath,byte[] pap)
+    internal static void Save(string output,string name,string gamePath,byte[] pap)=>Save(output,name,new Dictionary<string,byte[]>{{gamePath,pap}});
+    internal static void Save(string output,string name,IReadOnlyDictionary<string,byte[]> animations)
     {
-        if(!GamePap(gamePath))throw new InvalidDataException("Not a supported human animation path.");
-        _=new InstantEdit.Services.Animations.AnimationPap(pap);
+        if(animations.Count is <1 or >32)throw new InvalidDataException("Choose 1–32 animation files.");
+        foreach(var (gamePath,pap) in animations)
+        {
+            if(!GamePap(gamePath))throw new InvalidDataException("Not a supported human animation path.");
+            _=new InstantEdit.Services.Animations.AnimationPap(pap);
+        }
         if(!output.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Choose a .pmp filename.");
         var temporary=output+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
@@ -95,8 +122,13 @@ internal static class ModFiles
             {
                 void Json(string path,object val){using var s=z.CreateEntry(path).Open();JsonSerializer.Serialize(s,val);}
                 Json("meta.json",new{FileVersion=3,Name=name,Author="Local edit",Description="Pose offset override. Keep the original animation mod enabled at lower priority.",Version="1.0",Website="",ModTags=Array.Empty<string>(),Image="",DefaultPreferredItems=Array.Empty<string>()});
-                Json("default_mod.json",new{Files=new Dictionary<string,string>{{gamePath,"animation/edited.pap"}},FileSwaps=new Dictionary<string,string>(),Manipulations=Array.Empty<object>()});
-                using var data=z.CreateEntry("animation/edited.pap").Open();data.Write(pap);
+                var files=new Dictionary<string,string>(StringComparer.Ordinal);int i=0;
+                foreach(var (gamePath,pap) in animations.OrderBy(x=>x.Key,StringComparer.Ordinal))
+                {
+                    var target=animations.Count==1?"animation/edited.pap":$"animation/edited_{++i:D3}.pap";
+                    files.Add(gamePath,target);using var data=z.CreateEntry(target).Open();data.Write(pap);
+                }
+                Json("default_mod.json",new{Files=files,FileSwaps=new Dictionary<string,string>(),Manipulations=Array.Empty<object>()});
             }
             File.Move(temporary,output,false);
         }finally{if(File.Exists(temporary))File.Delete(temporary);}
