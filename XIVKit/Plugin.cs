@@ -86,7 +86,7 @@ public sealed class Plugin : IDalamudPlugin
         if (!friendCommandRegistered) log.Warning("/jfl already registered; use Open in XIVKit Features instead.");
         configuration.ZoneQuantity ??= new ZoneQuantitySettings();
         zoneQuantity = new ZoneQuantityWindow(configuration.ZoneQuantity, framework, gameConfig, client, player, conditions, data, log, SaveSettings);
-        poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open LivePose to Mod (Testing) when enabled." });
+        poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open Livepose toggles when enabled." });
         chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
@@ -388,7 +388,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenPose()
     {
-        if (!configuration.PoseToolEnabled) { Print("Enable LivePose to Mod (Testing) in /xivkit first."); return; }
+        if (!configuration.PoseToolEnabled) { Print("Enable Livepose toggles in /xivkit first."); return; }
         try { (poseWindow ??= createPoseWindow()).Show(); } catch (Exception ex) { log.Warning(ex, "Pose Tool unavailable."); Print("Could not open Pose Tool."); }
     }
 
@@ -471,7 +471,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.Spacing();
         bool poseEnabled = configuration.PoseToolEnabled;
         ImGui.BeginDisabled(poseWindow?.Busy == true);
-        if (ImGui.Checkbox("LivePose to Mod (Testing)", ref poseEnabled))
+        if (ImGui.Checkbox("Livepose toggles", ref poseEnabled))
         {
             configuration.PoseToolEnabled = poseEnabled;
             if (!poseEnabled) { poseWindow?.Dispose(); poseWindow = null; }
@@ -482,7 +482,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.BeginDisabled(!configuration.PoseToolEnabled);
         if (ImGui.Button("Open##LivePoseToMod")) OpenPose();
         ImGui.EndDisabled();
-        DrawFeatureDescription("Bake saved LivePose offsets into a selected animation, export a local PMP or add a toggle to the original mod (/jampose). Experimental.");
+        DrawFeatureDescription("Bake saved LivePose offsets into a selected animation, export a local PMP or add a toggle to the original mod (/jampose).");
     }
 
     private static void DrawFeatureDescription(string description)
