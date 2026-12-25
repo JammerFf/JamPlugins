@@ -54,7 +54,15 @@ File.WriteAllBytes(Path.Combine(dir,"a.pap"),pap);File.WriteAllBytes(Path.Combin
 File.WriteAllText(Path.Combine(dir,"default_mod.json"),JsonSerializer.Serialize(new{Files=new Dictionary<string,string>{{path,"a.pap"}}}));
 File.WriteAllText(Path.Combine(dir,"group_001_test.json"),JsonSerializer.Serialize(new{Name="Pose",Options=new[]{new{Name="Variant",Files=new Dictionary<string,string>{{path,"b.pap"}}}}}));
 var maps=ModFiles.List(dir);A(maps.Count==2);A(maps[0].Option=="Default");A(maps[1].Option=="Pose / Variant");A(maps[0].GamePath==maps[1].GamePath);A(maps[0].LocalPath!=maps[1].LocalPath);
-A(ModFiles.RaceCode(1,0,1)=="c0101");A(ModFiles.RaceCode(1,1,2)=="c0401");A(ModFiles.RaceCode(3,1,0)=="c0801");A(ModFiles.RaceCode(8,0,0)=="c1701");R(()=>ModFiles.RaceCode(0,0,0));R(()=>ModFiles.RaceCode(2,2,0));
+A(ModFiles.RaceCode(1,0,1)=="c0101");A(ModFiles.RaceCode(1,1,2)=="c0401");A(ModFiles.RaceCode(3,1,0)=="c1201");A(ModFiles.RaceCode(8,0,0)=="c1701");R(()=>ModFiles.RaceCode(0,0,0));R(()=>ModFiles.RaceCode(2,2,0));
+// Real customization IDs and all 18 playable race/gender/clan model paths.
+var cases=new (int Race,int Gender,int Tribe,string Code)[]{(1,0,1,"c0101"),(1,1,1,"c0201"),(1,0,2,"c0301"),(1,1,2,"c0401"),(2,0,0,"c0501"),(2,1,0,"c0601"),(3,0,0,"c1101"),(3,1,0,"c1201"),(4,0,0,"c0701"),(4,1,0,"c0801"),(5,0,0,"c0901"),(5,1,0,"c1001"),(6,0,0,"c1301"),(6,1,0,"c1401"),(7,0,0,"c1501"),(7,1,0,"c1601"),(8,0,0,"c1701"),(8,1,0,"c1801")};
+foreach(var c in cases)A(ModFiles.RaceCode(c.Race,c.Gender,c.Tribe)==c.Code);
+R(()=>ModFiles.RaceCode(1,0,0));
+var miqo=path.Replace("c0101","c0801");var roe=path.Replace("c0101","c1001");
+var raceChoices=new[]{new PapChoice("Selected",miqo,maps[0].LocalPath),new PapChoice("Selected",roe,maps[1].LocalPath)};
+A(ModFiles.ActiveForRace(raceChoices,ModFiles.RaceCode(4,1,0),x=>raceChoices.Single(y=>y.GamePath==x).LocalPath).Single().GamePath==miqo);
+A(ModFiles.ActiveForRace(raceChoices,ModFiles.RaceCode(5,1,0),x=>raceChoices.Single(y=>y.GamePath==x).LocalPath).Single().GamePath==roe);
 var loop=path.Replace("idle.pap","idle_loop.pap");var differentRace=path.Replace("c0101","c0201");var candidates=maps.Concat(new[]{new PapChoice("Variant",loop,maps[1].LocalPath),new PapChoice("Other race",differentRace,maps[0].LocalPath),new PapChoice("Shared",path,maps[1].LocalPath)}).ToArray();
 int resolved=0;var picks=ModFiles.ActiveForRace(candidates,"c0101",key=>{resolved++;return maps[1].LocalPath;});A(picks.Count==2);A(resolved==2);A(picks.All(x=>x.LocalPath==maps[1].LocalPath));A(picks.Single(x=>x.GamePath==path).Option.Contains("Shared"));A(ModFiles.ActiveForRace(candidates,"c0101",key=>key).Count==0);A(ModFiles.ActiveForRace(candidates,"c0101",key=>Path.Combine(dir,"other.pap")).Count==0);
 var meta=Path.Combine(dir,"meta.json");

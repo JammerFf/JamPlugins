@@ -80,7 +80,7 @@ internal sealed class PoseWindow : IDisposable
         try
         {
             activeRace=CurrentRace();active=ResolveActive(activeRace);
-            activeStatus=active.Count==0?"No active files for this character. Enable the original mod and its options, or use manual selection.":active.Count+" active animation file(s) for your character. Every clip will be edited.";
+            activeStatus=active.Count==0?"No active files for " + activeRace + ". Enable the original animation mod and disable older LivePose overrides, or use manual selection.":active.Count+" active animation file(s) for your character ("+activeRace+"). Every clip will be edited.";
             status=activeStatus;
         }
         catch(Exception ex){activeStatus=ex.Message;status=activeStatus;}

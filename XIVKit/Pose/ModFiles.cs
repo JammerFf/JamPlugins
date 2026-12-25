@@ -24,7 +24,14 @@ internal static class ModFiles
     internal static string RaceCode(int race,int gender,int tribe)
     {
         if(gender is <0 or >1||race is <1 or >8)throw new InvalidDataException("Unsupported character race or gender.");
-        int baseId=race==1?(tribe==2?301:101):(race*2+1)*100+1;
+        // Customize race IDs do not follow the model-file ID ordering: Lalafell
+        // is customize 3 but model 1101/1201, and Miqo'te is customize 4 but 0701/0801.
+        int baseId=race switch
+        {
+            1 when tribe==1=>101, 1 when tribe==2=>301,
+            2=>501, 3=>1101, 4=>701, 5=>901, 6=>1301, 7=>1501, 8=>1701,
+            _=>throw new InvalidDataException("Unsupported character race or clan.")
+        };
         return "c"+(baseId+gender*100).ToString("D4",System.Globalization.CultureInfo.InvariantCulture);
     }
     // Resolve through Penumbra, rather than guessing which of the option-group
