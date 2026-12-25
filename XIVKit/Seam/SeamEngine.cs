@@ -12,9 +12,9 @@ namespace JTweaks.Seam;
 // documented by Lumina and Penumbra.GameData; no native hooks or hard-coded race/UV tables.
 public static class SeamModels
 {
-    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv);
+    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv) { public Vector2 Density { get; init; } }
     public record Mesh(string Material, Vertex[] Boundary, Vertex[][] Loops);
-    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample);
+    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample) { public Vector2 FaceDensity { get; init; } public Vector2 BodyDensity { get; init; } }
     public record Ring(Match[] Points, float Gap, bool RaceAdjusted=false);
     static ushort U16(byte[] b,int at)=>BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(at,2));
     static uint U32(byte[] b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(at,4));
@@ -26,6 +26,18 @@ public static class SeamModels
     {
         Check(at>=0&&at<end&&end<=b.Length);int stop=Array.IndexOf(b,(byte)0,at,end-at);
         Check(stop>=at&&stop-at<256);return Encoding.UTF8.GetString(b,at,stop-at);
+    }
+
+    // Solve the surface gradients of U and V in world units on one non-degenerate triangle.
+    // These are direction-independent frequencies, not image pixel dimensions.
+    public static Vector2 UvDensity(Vector3 a,Vector3 b,Vector3 c,Vector2 u,Vector2 v,Vector2 w)
+    {
+        var e=b-a;var f=c-a;float ee=e.LengthSquared(),ff=f.LengthSquared(),ef=Vector3.Dot(e,f);
+        float det=ee*ff-ef*ef;if(!float.IsFinite(det)||det<=1e-16f)return Vector2.Zero;
+        var g=(ff*e-ef*f)/det;var h=(ee*f-ef*e)/det;
+        var du=v-u;var dv=w-u;
+        var value=new Vector2((du.X*g+dv.X*h).Length(),(du.Y*g+dv.Y*h).Length());
+        return float.IsFinite(value.X)&&float.IsFinite(value.Y)&&value.X is >.001f and <10000f&&value.Y is >.001f and <10000f?value:Vector2.Zero;
     }
 
     public static Mesh[] Read(byte[] b)
@@ -69,7 +81,7 @@ public static class SeamModels
             for(int i=0;i<n;i++){var p=ReadAttr(pos,i);var u=ReadAttr(uv,i);
                 p3[i]=new(p.X,p.Y,p.Z);uvs[i]=new(u.X,u.Y);
                 Check(float.IsFinite(p.X)&&float.IsFinite(p.Y)&&float.IsFinite(p.Z)&&p3[i].LengthSquared()<100&&float.IsFinite(u.X)&&float.IsFinite(u.Y));}
-            var edges=new Dictionary<(int,int),int>();var inward=new Vector2[n];var uses=new int[n];
+            var edges=new Dictionary<(int,int),int>();var inward=new Vector2[n];var uses=new int[n];var density=new Vector2[n];var densityWeight=new float[n];
             for(int i=0;i<ni;i+=3)
             {
                 int a=U16(b,ibase+2*(start+i)),c=U16(b,ibase+2*(start+i+1)),d=U16(b,ibase+2*(start+i+2));
@@ -77,10 +89,16 @@ public static class SeamModels
                 void Edge(int x,int y){var key=x<y?(x,y):(y,x);edges[key]=edges.GetValueOrDefault(key)+1;}
                 Edge(a,c);Edge(c,d);Edge(d,a);
                 var center=(uvs[a]+uvs[c]+uvs[d])/3;
-                foreach(int v in new[]{a,c,d}){inward[v]+=center;uses[v]++;}
+                var metric=UvDensity(p3[a],p3[c],p3[d],uvs[a],uvs[c],uvs[d]);
+                float weight=Vector3.Cross(p3[c]-p3[a],p3[d]-p3[a]).Length();
+                foreach(int v in new[]{a,c,d})
+                {
+                    inward[v]+=center;uses[v]++;
+                    if(metric!=Vector2.Zero&&float.IsFinite(weight)&&weight>0){density[v]+=metric*weight;densityWeight[v]+=weight;}
+                }
             }
             Vector2 Wrap(Vector2 a,Vector2 anchor)=>Vector2.Clamp(a-new Vector2(MathF.Floor(anchor.X),MathF.Floor(anchor.Y)),Vector2.Zero,Vector2.One);
-            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner));}
+            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner)){Density=densityWeight[i]>0?density[i]/densityWeight[i]:Vector2.Zero};}
             var boundary=edges.Where(e=>e.Value==1).SelectMany(e=>new[]{e.Key.Item1,e.Key.Item2}).Distinct()
                 .Where(i=>uses[i]>0&&MathF.Abs(uvs[i].X)<=2&&MathF.Abs(uvs[i].Y)<=2)
                 .Select(i=>MakeVertex(i)).ToArray();
@@ -143,7 +161,7 @@ public static class SeamModels
             for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++)
                 if(bins.TryGetValue((x+i,y+j,z+k),out var candidates))
                     foreach(var b in candidates){float d=Vector3.DistanceSquared(f.Position,b.Position);if(d<=dist){dist=d;best=b;}}
-            if(best is not null)points.Add((new(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv),MathF.Sqrt(dist)));
+            if(best is not null)points.Add((new Match(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv){FaceDensity=f.Density,BodyDensity=best.Density},MathF.Sqrt(dist)));
         }
         // Keep full circumference and both UV islands if duplicate vertices are present.
         if(points.Count<8||points.Count>2048)return null;
@@ -183,12 +201,12 @@ public static class SeamModels
         foreach(var f in anglesA)
         {
             var closest=anglesB.MinBy(v=>Dist(v.angle,f.angle));if(Dist(closest.angle,f.angle)>.80f)continue;
-            matches.Add(new(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample));
+            matches.Add(new Match(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample){FaceDensity=f.v.Density,BodyDensity=closest.v.BodyDensity});
         }
         foreach(var q in anglesB)
         {
             var closest=anglesA.MinBy(v=>Dist(v.angle,q.angle));if(Dist(closest.angle,q.angle)>.80f)continue;
-            matches.Add(new(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample));
+            matches.Add(new Match(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample){FaceDensity=closest.v.Density,BodyDensity=q.v.BodyDensity});
         }
         if(matches.Count<Math.Max(a.Length,reference.Points.Length)||matches.Count>2048)return null;
         return new(matches.Distinct().OrderBy(x=>MathF.Atan2(x.Position.Z-ac.Z,x.Position.X-ac.X)).ToArray(),reference.Gap,true);
@@ -291,9 +309,18 @@ public static class SeamBlend
                 var redirects=new Dictionary<string,string>();int i=0;
                 foreach(var (target,source) in files)
                 {
-                    if(!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin texture path.");
-                    string entry=$"textures/seam-{i++}.tex";redirects.Add(target,entry);
-                    using var input=File.OpenRead(source);if(input.Length<=80)throw new InvalidDataException("Invalid texture output.");
+                    bool material=SeamModels.SafeGamePath(target,".mtrl")&&(target.Contains("/obj/face/")||target.Contains("/obj/body/"));
+                    if(!material&&!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin resource path.");
+                    string entry=material?$"materials/seam-{i++}.mtrl":$"textures/seam-{i++}.tex";redirects.Add(target,entry);
+                    using var input=File.OpenRead(source);
+                    if(material)
+                    {
+                        if(input.Length is <28 or >65535)throw new InvalidDataException("Invalid material output.");
+                        var bytes=new byte[(int)input.Length];input.ReadExactly(bytes);
+                        if(SeamMaterial.Parse(bytes)?.Pores is null)throw new InvalidDataException("Invalid skin tile material output.");
+                        input.Position=0;
+                    }
+                    else if(input.Length<=80)throw new InvalidDataException("Invalid texture output.");
                     using var dest=zip.CreateEntry(entry,CompressionLevel.Fastest).Open();input.CopyTo(dest);
                 }
                 void Write<T>(string entry,T content){using var s=zip.CreateEntry(entry).Open();JsonSerializer.Serialize(s,content);}

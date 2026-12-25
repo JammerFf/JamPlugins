@@ -1,6 +1,6 @@
 # Tests on generated pixel maps, synthetic material and synthetic geometry.
 # No running game, player configuration, or original mod modifications.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.48'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.49'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
@@ -32,6 +32,26 @@ function Material([string]$shader='skin.shpk',[uint32]$skinKey=0x2BDB45F1){
  [BitConverter]::GetBytes($skinKey).CopyTo($b,$header+16)
  $ids=@([uint32]0x115306BE,[uint32]0x0C5EC1F1,0x8A4E82B6u)
  for($i=0;$i -lt 3;$i++){[BitConverter]::GetBytes($ids[$i]).CopyTo($b,$sampler+12*$i);$b[$sampler+12*$i+8]=[byte]$i}
+ return ,$b
+}
+function TileMaterial {
+ $orig=Material;$p=16+4*($orig[12]+$orig[13]+$orig[14])+[BitConverter]::ToUInt16($orig,8)+$orig[15]+[BitConverter]::ToUInt16($orig,6)
+ $start=$p+20;$samplerBytes=36;$values=$start+32+$samplerBytes
+ $b=[byte[]]::new($values+20)
+ [Array]::Copy($orig,0,$b,0,$start)
+ [Array]::Copy($orig,$start,$b,$start+32,$samplerBytes)
+ [BitConverter]::GetBytes([uint16]$b.Length).CopyTo($b,4)
+ [BitConverter]::GetBytes([uint16]20).CopyTo($b,$p)
+ [BitConverter]::GetBytes([uint16]4).CopyTo($b,$p+4)
+ $ids=@([uint32]0x4255F2F4,[uint32]0x2E60B071,[uint32]0x12C6AC9F,[uint32]0x12345678)
+ $offsets=@(0,4,12,16);$sizes=@(4,8,4,4)
+ for($i=0;$i -lt 4;$i++){
+  [BitConverter]::GetBytes($ids[$i]).CopyTo($b,$start+8*$i)
+  [BitConverter]::GetBytes([uint16]$offsets[$i]).CopyTo($b,$start+8*$i+4)
+  [BitConverter]::GetBytes([uint16]$sizes[$i]).CopyTo($b,$start+8*$i+6)
+ }
+ $floats=@(63,200,200,1,7)
+ for($i=0;$i -lt $floats.Count;$i++){[BitConverter]::GetBytes([single]$floats[$i]).CopyTo($b,$values+4*$i)}
  return ,$b
 }
 try {
@@ -104,6 +124,46 @@ try {
  Check ($null -eq [JTweaks.Seam.SeamMaterial]::Parse((Material 'hair.shpk'))) 'Reject non-skin shader'
  Check ($null -eq [JTweaks.Seam.SeamMaterial]::Parse((Material 'skin.shpk' 123))) 'Reject special skin mode'
  $bad=[byte[]]$mat.Clone();$bad[4]=0;Reject { [JTweaks.Seam.SeamMaterial]::Parse($bad) } 'Reject malformed material'
+ $tileMat=TileMaterial;$tile=[JTweaks.Seam.SeamMaterial]::Parse($tileMat).Pores
+ Check ($null -ne $tile -and $tile.Index -eq 63 -and $tile.Scale.X -eq 200 -and $tile.Scale.Y -eq 200 -and $tile.Alpha -eq 1) 'Verified tile constants parsed from the material table'
+ Check ($null -eq [JTweaks.Seam.SeamMaterial]::Parse($mat).Pores) 'Missing tile constants cannot be patched'
+ $before=[byte[]]$tileMat.Clone()
+ $desired=[JTweaks.Seam.SeamMaterial+Tile]::new(63,[Numerics.Vector2]::new(200,200),0)
+ $patched=[JTweaks.Seam.SeamMaterial]::PatchTile($tileMat,$desired)
+ $checksum=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($tileMat))
+ Check ($checksum -eq [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($before))) 'Source material never mutated'
+ Check ([JTweaks.Seam.SeamMaterial]::Parse($patched).Pores.Alpha -eq 0) 'Pore isolation sets tile alpha to 0'
+ $different=@(for($i=0;$i -lt $before.Length;$i++){if($before[$i] -ne $patched[$i]){$i}})
+ Check ($different.Count -gt 0 -and @($different|Where-Object {$_ -lt $before.Length-8 -or $_ -ge $before.Length-4}).Count -eq 0) 'Diagnostic changes only tile alpha bytes'
+ $newTile=[JTweaks.Seam.SeamMaterial+Tile]::new(12,[Numerics.Vector2]::new(71,92),.5)
+ $edited=[JTweaks.Seam.SeamMaterial]::PatchTile($tileMat,$newTile)
+ $after=[JTweaks.Seam.SeamMaterial]::Parse($edited)
+ Check ($after.Pores -eq $newTile) 'Pore index, UV scale and strength roundtrip'
+ Check ([BitConverter]::ToSingle($edited,$edited.Length-4) -eq 7) 'Unrelated shader constant preserved'
+ Check ($after.Color -eq [JTweaks.Seam.SeamMaterial]::Parse($tileMat).Color) 'Texture references remain unchanged'
+ Reject { [JTweaks.Seam.SeamMaterial]::PatchTile($mat,$newTile) } 'Patch rejects missing constants'
+ $badTile=[byte[]]$tileMat.Clone();$header=16+4*($badTile[12]+$badTile[13]+$badTile[14])+[BitConverter]::ToUInt16($badTile,8)+$badTile[15]+[BitConverter]::ToUInt16($badTile,6)
+ # Make the unrelated constant overlap tile alpha; patch must refuse.
+ [BitConverter]::GetBytes([uint16]12).CopyTo($badTile,$header+20+3*8+4)
+ Reject { [JTweaks.Seam.SeamMaterial]::PatchTile($badTile,$newTile) } 'Refuses overlapping material constants'
+ Reject { [JTweaks.Seam.SeamMaterial]::PatchTile($tileMat,[JTweaks.Seam.SeamMaterial+Tile]::new(999,[Numerics.Vector2]::One,1)) } 'Refuses invalid tile index'
+ $density=[JTweaks.Seam.SeamModels]::UvDensity([Numerics.Vector3]::Zero,[Numerics.Vector3]::UnitX,[Numerics.Vector3]::UnitY,[Numerics.Vector2]::Zero,[Numerics.Vector2]::new(2,0),[Numerics.Vector2]::new(0,3))
+ Check ([Math]::Abs($density.X-2) -lt .001 -and [Math]::Abs($density.Y-3) -lt .001) 'Measured independent U/V frequency from known surface'
+ Check ([JTweaks.Seam.SeamModels]::UvDensity([Numerics.Vector3]::Zero,[Numerics.Vector3]::Zero,[Numerics.Vector3]::Zero,[Numerics.Vector2]::Zero,[Numerics.Vector2]::Zero,[Numerics.Vector2]::Zero) -eq [Numerics.Vector2]::Zero) 'Degenerate geometry rejected'
+ foreach($point in $ring.Points){$point.FaceDensity=[Numerics.Vector2]::new(10,20);$point.BodyDensity=[Numerics.Vector2]::new(2,4)}
+ $ft=[JTweaks.Seam.SeamMaterial+Tile]::new(63,[Numerics.Vector2]::new(20,20),1)
+ $bt=[JTweaks.Seam.SeamMaterial+Tile]::new(63,[Numerics.Vector2]::new(200,200),.8)
+ $auto=[JTweaks.Seam.SeamMaterial]::MatchPores($bt,$ft,$ring,$false,[Numerics.Vector2]::One)
+ Check ($auto.DensityMeasured -and $auto.Settings.Scale.X -eq 100 -and $auto.Settings.Scale.Y -eq 100 -and $auto.Settings.Alpha -eq 1) 'Automatic body density uses UV ratio rather than copying raw scale'
+ $auto=[JTweaks.Seam.SeamMaterial]::MatchPores($ft,$bt,$ring,$true,[Numerics.Vector2]::new(2,.5))
+ Check ($auto.DensityMeasured -and [Math]::Abs($auto.Settings.Scale.X-80) -lt .001 -and [Math]::Abs($auto.Settings.Scale.Y-20) -lt .001) 'Automatic face density supports independent tuning'
+ $fallback=[JTweaks.Seam.SeamMaterial]::MatchPores($ft,$bt,[JTweaks.Seam.SeamModels+Ring]::new([JTweaks.Seam.SeamModels+Match[]]@(),0,$false),$true,[Numerics.Vector2]::One)
+ Check (!$fallback.DensityMeasured -and $fallback.Settings.Scale -eq $ft.Scale) 'Unavailable geometry keeps target scale instead of guessing'
+ $localMat=Join-Path $dir 'generated.mtrl';[IO.File]::WriteAllBytes($localMat,$edited)
+ $materialFiles=[Collections.Generic.Dictionary[string,string]]::new();$materialFiles.Add('chara/human/c0201/obj/body/b0001/material/v0001/mt_c0201b0001_bibo.mtrl',$localMat)
+ $matPmp=Join-Path $dir 'material.pmp';[JTweaks.Seam.SeamBlend]::Export($materialFiles,$matPmp)
+ $matZip=[IO.Compression.ZipFile]::OpenRead($matPmp)
+ try{Check ($matZip.Entries.Count -eq 3 -and $null -ne $matZip.GetEntry('materials/seam-0.mtrl')) 'Material-only PMP exports independently of texture edits'}finally{$matZip.Dispose()}
  $files=[Collections.Generic.Dictionary[string,string]]::new()
  $tex=Join-Path $dir 'generated.tex';[IO.File]::WriteAllBytes($tex,[byte[]]::new(96));$files.Add('chara/test/base.tex',$tex)
  $pmp=Join-Path $dir 'local.pmp';[JTweaks.Seam.SeamBlend]::Export($files,$pmp)

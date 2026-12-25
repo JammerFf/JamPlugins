@@ -30,8 +30,9 @@ internal sealed class SeamWindow : IDisposable
     readonly FileDialogManager dialogs=new();
     readonly string workspace;
     readonly CancellationTokenSource lifetime=new();
-    bool open,busy,disposed,editFace,matchColor=true,matchSkin=true,matchMask=true,softNormal,allowShared;
+    bool open,busy,disposed,editFace,matchColor=true,matchSkin=true,matchMask=true,softNormal,allowShared,matchPores;
     float strength=1,width=.025f,brightnessBias,roughnessBias;
+    Vector2 poreMultiplier=Vector2.One;
     ulong previewObject;long lastPreviewCheck;
     string status="Scan your character with the neck visible.";
     Guid? active;
@@ -40,7 +41,7 @@ internal sealed class SeamWindow : IDisposable
     Candidate[] candidates=[];
     int selected;
     Snapshot? scanned;
-    sealed record Skin(string Material,string Color,string? Normal,string? Mask,string ParameterSignature);
+    sealed record Skin(string Material,string Color,string? Normal,string? Mask,string ParameterSignature,SeamMaterial.Tile? Pores);
     sealed record Candidate(string FaceModel,string BodyModel,Skin Face,Skin Body,SeamModels.Ring Ring);
     sealed record Snapshot(ushort Player,ulong ObjectId,Guid Collection,Dictionary<string,string> Files);
     internal bool Busy=>busy;
@@ -129,7 +130,7 @@ internal sealed class SeamWindow : IDisposable
         var maps=SeamMaterial.Parse(b);if(maps is null)return null;
         var color=SeamMaterial.LoadedPath(maps.Color,s.Files.Keys);if(color is null)return null;
         return new(path,color,SeamMaterial.LoadedPath(maps.Normal,s.Files.Keys),
-            SeamMaterial.LoadedPath(maps.Mask,s.Files.Keys),maps.ParameterSignature);
+            SeamMaterial.LoadedPath(maps.Mask,s.Files.Keys),maps.ParameterSignature,maps.Pores);
     }
     async Task<Candidate[]> Scan(Snapshot s)
     {
@@ -253,10 +254,14 @@ internal sealed class SeamWindow : IDisposable
         if(!File.Exists(output))throw new IOException("Penumbra could not decode a texture.");
         return output;
     }
-    void Render(bool isPreview,string? export=null)
+    enum PoreMode { Normal, MatchOnly, DisableBoth }
+    void Render(bool isPreview,string? export=null,PoreMode mode=PoreMode.Normal)
     {
         if(scanned is not { } old||selected<0||selected>=candidates.Length)return;
-        var candidate=candidates[selected];bool face=editFace,color=matchColor,skin=matchSkin,mask=matchMask,detail=softNormal;
+        var candidate=candidates[selected];bool face=editFace,texture=mode==PoreMode.Normal;
+        bool color=texture&&matchColor,skin=texture&&matchSkin,mask=texture&&matchMask,detail=texture&&softNormal;
+        bool pores=mode!=PoreMode.Normal||matchPores&&candidate.Face.Pores is not null&&candidate.Body.Pores is not null;
+        var multiplier=poreMultiplier;
         float amount=strength,range=width,brightness=brightnessBias,roughness=roughnessBias;
         Run(async()=>
         {
@@ -295,7 +300,39 @@ internal sealed class SeamWindow : IDisposable
                 if(detail)await Edit(sn,dn,SeamBlend.Channels.NormalDetail,!face);
             }
             if(mask&&dst.Mask is { } dm&&src.Mask is { } sm)await Edit(dm,sm,SeamBlend.Channels.Mask,face);
-            if(files.Count==0)throw new InvalidOperationException("Selected texture channels already match or no correction was available. Try another setting.");
+            if(pores)
+            {
+                if(candidate.Face.Pores is null||candidate.Body.Pores is null)
+                    throw new InvalidOperationException("The selected skin pair does not expose supported tile constants.");
+                async Task<(byte[] Bytes,SeamMaterial.Tile Tile)> ReadPores(Skin material)
+                {
+                    var bytes=await Read(snap,material.Material,65535);
+                    var current=SeamMaterial.Parse(bytes)?.Pores;
+                    if(current is null||current!=material.Pores)throw new InvalidOperationException("Skin material settings changed. Scan again.");
+                    return (bytes,current);
+                }
+                async Task AddMaterial(Skin material,byte[] source,SeamMaterial.Tile desired)
+                {
+                    var output=SeamMaterial.PatchTile(source,desired);
+                    if(source.AsSpan().SequenceEqual(output))return;
+                    string path=Path.Combine(folder,$"fixed-material-{serial++}.mtrl");
+                    await File.WriteAllBytesAsync(path,output,lifetime.Token);
+                    if(!files.TryAdd(material.Material,path))throw new InvalidDataException("Duplicate skin material redirect.");
+                }
+                if(mode==PoreMode.DisableBoth)
+                {
+                    var f=await ReadPores(candidate.Face);var b=await ReadPores(candidate.Body);
+                    await AddMaterial(candidate.Face,f.Bytes,f.Tile with{Alpha=0});
+                    await AddMaterial(candidate.Body,b.Bytes,b.Tile with{Alpha=0});
+                }
+                else
+                {
+                    var t=await ReadPores(dst);var r=await ReadPores(src);
+                    var matched=SeamMaterial.MatchPores(t.Tile,r.Tile,candidate.Ring,face,multiplier);
+                    await AddMaterial(dst,t.Bytes,matched.Settings);
+                }
+            }
+            if(files.Count==0)throw new InvalidOperationException("Selected settings already match or no correction was available.");
             await framework.RunOnFrameworkThread(()=>
             {
                 Alive();var now=Capture(isPreview);
@@ -314,7 +351,7 @@ internal sealed class SeamWindow : IDisposable
                 await Task.Run(()=>SeamBlend.Export(files,export),lifetime.Token);
             }
             await framework.RunOnFrameworkThread(()=>status=(isPreview?"Preview applied. Clear to revert.":"Saved local PMP. Import above your skin mods.")+
-                $" {files.Count} texture(s)."+(color?$" Raw colour mismatch {before:F1} -> {after:F1}.":""));
+                $" {files.Count} resource(s)."+(mode==PoreMode.DisableBoth?" Tile opacity set to zero on both sides.":color?$" Raw colour mismatch {before:F1} -> {after:F1}.":""));
             }finally{if(!keep)Retire(folder);}
         });
     }
@@ -355,7 +392,7 @@ internal sealed class SeamWindow : IDisposable
                 ImGui.TextWrapped(c.Ring.RaceAdjusted?$"Matched {c.Ring.Points.Length} neck points using shared-body race adjustment. Check preview carefully.":$"Matched {c.Ring.Points.Length} neck points; largest gap {1000*c.Ring.Gap:F1} mm.");
                 if(ImGui.CollapsingHeader("Active materials"))
                 {ImGui.TextWrapped("Face: "+Path.GetFileName(c.Face.Material));ImGui.TextWrapped("Body: "+Path.GetFileName(c.Body.Material));
-                 ImGui.TextWrapped(c.Face.ParameterSignature==c.Body.ParameterSignature?"Material parameters match.":"Material parameters differ. Texture correction won't override shader settings.");}
+                 ImGui.TextWrapped(c.Face.ParameterSignature==c.Body.ParameterSignature?"Material parameters match.":"Material parameters differ. Pore matching changes only the three tile constants.");}
                 int direction=editFace?1:0;
                 if(ImGui.Combo("Match",ref direction,new[]{"Body to face","Face to body"},2))editFace=direction==1;
                 ImGui.Checkbox("Skin colour",ref matchColor);
@@ -364,6 +401,28 @@ internal sealed class SeamWindow : IDisposable
                 ImGui.Checkbox("Soften normal detail on both sides",ref softNormal);ImGui.EndDisabled();
                 bool hasMask=c.Face.Mask is not null&&c.Body.Mask is not null&&c.Face.Mask!=c.Body.Mask;
                 ImGui.BeginDisabled(!hasMask);ImGui.Checkbox("Specular / roughness",ref matchMask);ImGui.EndDisabled();
+                bool hasPores=c.Face.Pores is not null&&c.Body.Pores is not null&&c.Face.Material!=c.Body.Material;
+                ImGui.BeginDisabled(!hasPores);
+                ImGui.Checkbox("Match pore detail (material)",ref matchPores);
+                ImGui.EndDisabled();
+                if(hasPores&&c.Face.Pores is { } fp&&c.Body.Pores is { } bp)
+                {
+                    poreMultiplier=float.IsFinite(poreMultiplier.X)&&float.IsFinite(poreMultiplier.Y)?Vector2.Clamp(poreMultiplier,new(.25f),new(4f)):Vector2.One;
+                    var suggestion=SeamMaterial.MatchPores(editFace?fp:bp,editFace?bp:fp,c.Ring,editFace,poreMultiplier);
+                    if(ImGui.CollapsingHeader("Pore detail settings"))
+                    {
+                        ImGui.TextWrapped($"Face: tile {fp.Index:0}, scale {fp.Scale.X:0.##} x {fp.Scale.Y:0.##}, opacity {fp.Alpha:0.##}");
+                        ImGui.TextWrapped($"Body: tile {bp.Index:0}, scale {bp.Scale.X:0.##} x {bp.Scale.Y:0.##}, opacity {bp.Alpha:0.##}");
+                        ImGui.SliderFloat2("Density multiplier",ref poreMultiplier,.25f,4f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
+                        if(ImGui.Button("Reset density"))poreMultiplier=Vector2.One;
+                        ImGui.TextWrapped($"Proposed scale: {suggestion.Settings.Scale.X:0.##} x {suggestion.Settings.Scale.Y:0.##}"+(suggestion.DensityMeasured?" (estimated from mesh UVs).":" (current scale; adjust manually)."));
+                        ImGui.TextWrapped("Material detail changes affect the whole selected skin material.");
+                    }
+                    if(ImGui.Button("Preview pore match"))Render(true,null,PoreMode.MatchOnly);
+                    ImGui.SameLine();
+                    if(ImGui.Button("Test without pores"))Render(true,null,PoreMode.DisableBoth);
+                }
+                else ImGui.TextDisabled("Tile constants unavailable for this pair.");
                 if(ImGui.CollapsingHeader("Fine tune"))
                 {
                     ImGui.SliderFloat("Strength",ref strength,0,1,"%.2f");
@@ -373,7 +432,7 @@ internal sealed class SeamWindow : IDisposable
                     if(ImGui.Button("Reset tuning")){strength=1;width=.025f;brightnessBias=roughnessBias=0;}
                 }
                 ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
-                ImGui.BeginDisabled(!matchColor&&!(hasNormal&&(matchSkin||softNormal))&&!(hasMask&&matchMask)||strength<=0);
+                ImGui.BeginDisabled(!(hasPores&&matchPores)&&(!matchColor&&!(hasNormal&&(matchSkin||softNormal))&&!(hasMask&&matchMask)||strength<=0));
                 if(ImGui.Button("Preview on character"))Render(true);
                 ImGui.SameLine();
                 if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save local seam correction",".pmp","Neck Seam Fix",".pmp",(ok,p)=>{if(ok)Render(false,p);});
@@ -383,7 +442,7 @@ internal sealed class SeamWindow : IDisposable
             ImGui.EndDisabled();
             ImGui.TextWrapped(status);
             ImGui.TextDisabled("Pause appearance sync before previewing.");
-            ImGui.TextWrapped("Testing: texture correction only; gaps, connector geometry and shader differences may remain. Test with tattoos before exporting.");
+            ImGui.TextWrapped("Testing: tile/texture correction only; geometry and other shader differences may remain. Check the preview before exporting.");
             dialogs.Draw();
         }
         ImGui.End();if(!show)TryClose();
