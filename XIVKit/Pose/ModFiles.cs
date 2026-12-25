@@ -24,30 +24,63 @@ internal static class ModFiles
     internal static List<PapChoice> List(string folder)
     {
         var list=new List<PapChoice>();
-        foreach(var file in Directory.EnumerateFiles(folder,"*.json",SearchOption.TopDirectoryOnly).Where(x=>Path.GetFileName(x)=="default_mod.json"||Path.GetFileName(x).StartsWith("group_",StringComparison.OrdinalIgnoreCase)).Take(500))
+        // Penumbra v4 consolidates the old manifests into meta.json. Do not
+        // read obsolete group files/backups once the consolidated format exists.
+        var meta=Under(folder,"meta.json");
+        bool consolidated=false;
+        if(File.Exists(meta))
         {
-            if(new FileInfo(file).Length>8_000_000)throw new InvalidDataException("Mod manifest too large.");
-            using var doc=JsonDocument.Parse(File.ReadAllText(file));
-            var obj=doc.RootElement;
-            if(Path.GetFileName(file)=="default_mod.json") Read(obj,"Default");
-            else if(obj.TryGetProperty("Options",out var options)&&options.ValueKind==JsonValueKind.Array)
+            using var doc=ReadManifest(meta);
+            var m=doc.RootElement;
+            if(m.TryGetProperty("FileVersion",out var version)&&version.TryGetInt32(out int v)&&v>=4)
             {
-                string group=obj.TryGetProperty("Name",out var g)?g.GetString()??"Group":"Group";
-                foreach(var opt in options.EnumerateArray()) Read(opt,group+" / "+(opt.TryGetProperty("Name",out var n)?n.GetString(): "Option"));
+                if(v!=4)throw new InvalidDataException("Unsupported Penumbra mod format: "+v);
+                consolidated=true;
+                if(m.TryGetProperty("DefaultData",out var defaults))Read(defaults,"Default");
+                if(m.TryGetProperty("Groups",out var groups)&&groups.ValueKind==JsonValueKind.Array)
+                    foreach(var group in groups.EnumerateArray())ReadGroup(group);
             }
-            void Read(JsonElement e,string label)
+        }
+        if(!consolidated)
+        {
+            foreach(var file in Directory.EnumerateFiles(folder,"*.json",SearchOption.TopDirectoryOnly).Where(x=>Path.GetFileName(x)=="default_mod.json"||Path.GetFileName(x).StartsWith("group_",StringComparison.OrdinalIgnoreCase)).Take(500))
             {
-                if(!e.TryGetProperty("Files",out var files)||files.ValueKind!=JsonValueKind.Object)return;
-                foreach(var map in files.EnumerateObject())
-                {
-                    if(!GamePap(map.Name) || map.Value.ValueKind!=JsonValueKind.String)continue;
-                    var path=Under(folder,map.Value.GetString()!);
-                    if(File.Exists(path))list.Add(new(label,map.Name,path));
-                    if(list.Count>10000)throw new InvalidDataException("Too many animation mappings.");
-                }
+                using var doc=ReadManifest(Under(folder,Path.GetFileName(file)));
+                if(Path.GetFileName(file)=="default_mod.json")Read(doc.RootElement,"Default");
+                else ReadGroup(doc.RootElement);
             }
         }
         return list.OrderBy(x=>x.Option).ThenBy(x=>x.GamePath).ToList();
+        static JsonDocument ReadManifest(string file)
+        {
+            if(new FileInfo(file).Length>32_000_000)throw new InvalidDataException("Mod manifest too large.");
+            return JsonDocument.Parse(File.ReadAllText(file));
+        }
+        static string Label(JsonElement e,string fallback)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty("Name",out var n)&&n.ValueKind==JsonValueKind.String?n.GetString()??fallback:fallback;
+        void ReadGroup(JsonElement g)
+        {
+            if(g.ValueKind!=JsonValueKind.Object)return;
+            var group=Label(g,"Group");
+            if(g.TryGetProperty("Options",out var options)&&options.ValueKind==JsonValueKind.Array)
+                foreach(var opt in options.EnumerateArray())Read(opt,group+" / "+Label(opt,"Option"));
+            if(g.TryGetProperty("Containers",out var containers)&&containers.ValueKind==JsonValueKind.Array)
+            {
+                int index=0;
+                foreach(var container in containers.EnumerateArray())
+                    Read(container,group+" / Combination "+(++index)+" / "+Label(container,"Container"));
+            }
+        }
+        void Read(JsonElement e,string label)
+        {
+            if(e.ValueKind!=JsonValueKind.Object||!e.TryGetProperty("Files",out var files)||files.ValueKind!=JsonValueKind.Object)return;
+            foreach(var map in files.EnumerateObject())
+            {
+                if(!GamePap(map.Name)||map.Value.ValueKind!=JsonValueKind.String)continue;
+                var path=Under(folder,map.Value.GetString()!);
+                if(File.Exists(path))list.Add(new(label,map.Name,path));
+                if(list.Count>10000)throw new InvalidDataException("Too many animation mappings.");
+            }
+        }
     }
     internal static void Save(string output,string name,string gamePath,byte[] pap)
     {

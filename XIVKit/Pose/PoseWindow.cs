@@ -29,7 +29,7 @@ internal sealed class PoseWindow : IDisposable
     AnimationPap? pap;
     byte[]? source;
     int mod=-1,map=-1,clip=0;
-    string filter="",posePath="",skeletonPath="",skeletonOverride="",status="Refresh mods to begin.",name="LivePose adjustment";
+    string filter="",mapFilter="",posePath="",skeletonPath="",skeletonOverride="",status="Refresh mods to begin.",name="LivePose adjustment";
     bool open,busy,ack,disposed;
     public PoseWindow(IDalamudPluginInterface pi,IFramework framework,IDataManager data,ISigScanner scanner,IClientState client)
     {
@@ -49,7 +49,7 @@ internal sealed class PoseWindow : IDisposable
     void ResetPap(){map=-1;clip=0;source=null;pap=null;skeletonPath="";skeletonOverride="";ack=false;}
     void SelectMod(int i)
     {
-        mod=i;maps=[];ResetPap();
+        mod=i;maps=[];mapFilter="";ResetPap();
         string dir=ModFiles.Under(root.InvokeFunc(),mods[i].Key);
         maps=ModFiles.List(dir);
         status=maps.Count+" body PAP mappings in this mod. Choose the exact option and file.";
@@ -94,9 +94,14 @@ internal sealed class PoseWindow : IDisposable
                     {if(ImGui.Selectable(mods[i].Value+"##"+i,mod==i))Try(()=>SelectMod(i));}
                     ImGui.EndCombo();
                 }
+                if(mod>=0)ImGui.TextDisabled(maps.Count==0?"No supported human animation files found.":maps.Count+" animation mappings found. Match the option and race to your source.");
+                if(maps.Count>0)ImGui.InputTextWithHint("##papfilter","Filter options or race (e.g. c0201)",ref mapFilter,200);
                 if(ImGui.BeginCombo("Option / PAP",map>=0?maps[map].ToString():"Choose animation file"))
                 {
-                    for(int i=0;i<maps.Count;i++){if(ImGui.Selectable(maps[i]+"##"+i,map==i))Try(()=>SelectMap(i));}
+                    int visible=0;
+                    for(int i=0;i<maps.Count;i++)if(maps[i].ToString().Contains(mapFilter,StringComparison.OrdinalIgnoreCase))
+                    {visible++;if(ImGui.Selectable(maps[i]+"##"+i,map==i))Try(()=>SelectMap(i));}
+                    if(visible==0)ImGui.TextDisabled(maps.Count==0?"No supported PAP files":"No matches for filter");
                     ImGui.EndCombo();
                 }
                 if(pap!=null)

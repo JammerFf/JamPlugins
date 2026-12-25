@@ -1,7 +1,7 @@
 # LivePose to Mod (Testing)
 
 1. Enable the feature under /xivkit > Features, then Open or /jampose.
-2. Select the original Penumbra animation mod, its exact option/PAP and animation clip. Choose the saved .livepose file made for that clip.
+2. Select the original Penumbra animation mod, its exact option/PAP and animation clip. Both legacy and version 4 mod manifests are supported; use the filter to narrow the animation list. Choose the saved .livepose file made for that clip.
 3. Confirm the matching source skeleton (defaults to the original PAP's declared human race).
 4. Export a new .pmp, import it, and enable its priority above the original animation mod. Keep the original mod enabled. Disable that LivePose tweak in Heels to avoid doubling the change.
 

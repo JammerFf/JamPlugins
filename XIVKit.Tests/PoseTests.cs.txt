@@ -10,7 +10,8 @@ internal static class PoseTests
 static int n;
 static void A(bool v){if(!v)throw new Exception("Test "+(n+1)+" failed");n++;}
 static void R(Action a){try{a();}catch(Exception){n++;return;}throw new Exception("Expected rejection "+(n+1));}
-static void Main(){
+static void Main(string[] args){
+if(args.Length==1){Console.WriteLine("Read-only PAP mappings: "+ModFiles.List(args[0]).Count);return;}
 var j="""{"TypeName":"Live Pose","Data":[{"BonePoseInfoId":{"BoneName":"j_asi_a_l","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0.1,"Y":0,"Z":0},"Rotation":{"X":0,"Y":0,"Z":0.5,"W":0.8660254}},"Propogate":3},{"Transform":{"Rotation":{"X":0.1,"Y":0,"Z":0,"W":0.995}},"IK_Enabled":true}]}]}""";
 var e=PoseInput.Parse(j); A(e.Count==1);A(e[0].Stacks.Count==2);A(e[0].Stacks[0].Position.X==0.1f);A(e[0].Stacks[0].Propagate==3);A(e[0].Stacks[1].Ik);A(!e[0].Stacks[0].Ik);A(e[0].Stacks[1].Position==Vector3.Zero);A(Math.Abs(e[0].Stacks[0].Rotation.LengthSquared()-1)<0.00001);
 A(PoseInput.Protected("j_kubi"));A(PoseInput.Protected("j_kao"));A(PoseInput.Protected("n_root"));A(!PoseInput.Protected("j_asi_a_l"));
@@ -28,6 +29,13 @@ File.WriteAllBytes(Path.Combine(dir,"a.pap"),pap);File.WriteAllBytes(Path.Combin
 File.WriteAllText(Path.Combine(dir,"default_mod.json"),JsonSerializer.Serialize(new{Files=new Dictionary<string,string>{{path,"a.pap"}}}));
 File.WriteAllText(Path.Combine(dir,"group_001_test.json"),JsonSerializer.Serialize(new{Name="Pose",Options=new[]{new{Name="Variant",Files=new Dictionary<string,string>{{path,"b.pap"}}}}}));
 var maps=ModFiles.List(dir);A(maps.Count==2);A(maps[0].Option=="Default");A(maps[1].Option=="Pose / Variant");A(maps[0].GamePath==maps[1].GamePath);A(maps[0].LocalPath!=maps[1].LocalPath);
+var meta=Path.Combine(dir,"meta.json");
+File.WriteAllText(meta,JsonSerializer.Serialize(new{FileVersion=4,Name="Synthetic",DefaultData=new{Files=new Dictionary<string,string>{{path,"a.pap"}}},Groups=new object[]{new{Name="New group",Type="Single",Options=new object[]{new{Name="None"},new{Name="New option",Files=new Dictionary<string,string>{{path,"b.pap"},{path.Replace("c0101","c0201"),"missing.pap"}}}}},new{Name="Combined",Type="Combining",Containers=new[]{new{Name="Both",Files=new Dictionary<string,string>{{path,"b.pap"}}}}}}}));
+var modern=ModFiles.List(dir);A(modern.Count==3);A(modern.Any(m=>m.Option=="Default"));A(modern.Any(m=>m.Option=="New group / New option"));A(modern.Any(m=>m.Option=="Combined / Combination 1 / Both"));A(!modern.Any(m=>m.Option=="Pose / Variant"));A(modern.All(m=>File.Exists(m.LocalPath)));
+File.WriteAllText(meta,"""{"FileVersion":4,"Name":"Empty","DefaultData":null,"Groups":null}""");A(ModFiles.List(dir).Count==0);
+File.WriteAllText(meta,"""{"FileVersion":5,"Name":"Future"}""");R(()=>ModFiles.List(dir));
+File.WriteAllText(meta,"""{"FileVersion":3,"Name":"Legacy"}""");A(ModFiles.List(dir).Count==2);
+File.WriteAllText(meta,JsonSerializer.Serialize(new{FileVersion=4,Name="Invalid",DefaultData=new{Files=new Dictionary<string,string>{{path,"../escape.pap"}}}}));R(()=>ModFiles.List(dir));
 R(()=>ModFiles.Under(dir,"../out.pap"));R(()=>ModFiles.Under(dir,Path.GetFullPath(Path.Combine(dir,"a.pap"))));
 var dest=Path.Combine(dir,"new.pmp");ModFiles.Save(dest,"Synthetic",path,output);
 using(var z=ZipFile.OpenRead(dest)){A(z.Entries.Count==3);using var s=z.GetEntry("default_mod.json")!.Open();using var d=JsonDocument.Parse(s);A(d.RootElement.GetProperty("Files").GetProperty(path).GetString()=="animation/edited.pap");using var raw=z.GetEntry("animation/edited.pap")!.Open();using var mem=new MemoryStream();raw.CopyTo(mem);A(mem.ToArray().SequenceEqual(output));}
