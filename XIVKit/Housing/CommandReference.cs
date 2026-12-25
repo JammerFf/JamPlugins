@@ -54,6 +54,10 @@ internal static class CommandReference
             new("/jamoverlay", "Open or close Overlay Tool after enabling it in XIVKit."),
             new(Root + " overlay", "Open or close Overlay Tool, including when /jamoverlay is unavailable."),
         ], "Requires Penumbra. Disable the standalone Jam's Overlay Tool before using the integrated version."),
+        new("Seam Fix (testing)",
+        [
+            new(Root + " seam", "Open or close Seam Fix after enabling it in XIVKit."),
+        ], "Requires Penumbra."),
     ];
 
     internal static bool IsHelpRequest(string input) =>

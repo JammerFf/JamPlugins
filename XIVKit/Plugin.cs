@@ -11,6 +11,7 @@ using JTweaks.Friends;
 using JTweaks.Display;
 using JamsPoseTool;
 using JamsOverlayTool;
+using JTweaks.Seam;
 
 namespace JTweaks;
 
@@ -26,6 +27,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly GuestRemotesWindow guestRemotes;
     private readonly FriendListWindow friends;
     private readonly ZoneQuantityWindow zoneQuantity;
+    private SeamWindow? seamWindow;
+    private readonly Func<SeamWindow> createSeamWindow;
     private PoseWindow? poseWindow;
     private readonly Func<PoseWindow> createPoseWindow;
     private OverlayWindow? overlayWindow;
@@ -64,6 +67,7 @@ public sealed class Plugin : IDalamudPlugin
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
         createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
         createOverlayWindow = () => new OverlayWindow(pluginInterface, framework, objects, data, textures, log);
+        createSeamWindow = () => new SeamWindow(pluginInterface, framework, objects, data, log);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;
@@ -129,6 +133,7 @@ public sealed class Plugin : IDalamudPlugin
             case Route.Panel: kitOpen = !kitOpen; break;
             case Route.ZoneQuantityPanel: zoneQuantity.Toggle(); break;
             case Route.OverlayPanel: OpenOverlay(); break;
+            case Route.SeamPanel: OpenSeam(); break;
             case Route.HousingPanel: TogglePanel(); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
@@ -435,6 +440,13 @@ public sealed class Plugin : IDalamudPlugin
         overlayCommand = null;
     }
 
+    private void OpenSeam()
+    {
+        if (!configuration.SeamFixEnabled) { Print("Enable Seam Fix (testing) in /xivkit first."); return; }
+        try { (seamWindow ??= createSeamWindow()).Toggle(); }
+        catch (Exception ex) { log.Warning("Seam Fix unavailable ({Type}).", ex.GetType().Name); Print("Could not open Seam Fix."); }
+    }
+
     private void OpenOverlay()
     {
         if (!configuration.OverlayToolEnabled) { Print("Enable Overlay Tool in /xivkit first."); return; }
@@ -563,6 +575,26 @@ public sealed class Plugin : IDalamudPlugin
         if (standaloneLoaded) ImGui.TextWrapped("Disable the standalone Jam's Overlay Tool to use this version.");
         else if (configuration.OverlayToolEnabled && overlayCommand is null)
             ImGui.TextWrapped("/jamoverlay is already in use; open here or use /xivkit overlay.");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        bool seamEnabled = configuration.SeamFixEnabled;
+        ImGui.BeginDisabled(seamWindow?.Busy == true);
+        if (ImGui.Checkbox("Seam Fix (testing)", ref seamEnabled))
+        {
+            if (seamEnabled || seamWindow is null || seamWindow.TryClose())
+            {
+                configuration.SeamFixEnabled = seamEnabled;
+                if (!seamEnabled) { seamWindow?.Dispose(); seamWindow = null; }
+                SaveSettings();
+            }
+        }
+        ImGui.EndDisabled();
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.SeamFixEnabled);
+        if (ImGui.Button("Open##SeamFix")) OpenSeam();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("Match face and body neck textures, preview and save a local PMP. Requires Penumbra. (/xivkit seam)");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -623,6 +655,7 @@ public sealed class Plugin : IDalamudPlugin
         friends.Draw();
         zoneQuantity.Draw();
         if (configuration.PoseToolEnabled) poseWindow?.Draw();
+        if (configuration.SeamFixEnabled) seamWindow?.Draw();
         if (configuration.OverlayToolEnabled && overlayWindow is not null)
         {
             if (standaloneOverlayLoaded)
@@ -675,6 +708,7 @@ public sealed class Plugin : IDalamudPlugin
         if (poseCommandRegistered) commands.RemoveHandler("/jampose");
         UnregisterOverlayCommand();
         overlayWindow?.Dispose();
+        seamWindow?.Dispose();
         poseWindow?.Dispose();
         zoneQuantity.Dispose();
         friends.Dispose();
@@ -691,6 +725,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
     public bool PoseToolEnabled { get; set; } = false;
     public bool OverlayToolEnabled { get; set; } = false;
+    public bool SeamFixEnabled { get; set; } = false;
     public string PoseImportFolder { get; set; } = "";
     public string PoseExportFolder { get; set; } = "";
     public bool GuestRemoteEnabled { get; set; }

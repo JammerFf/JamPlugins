@@ -11,6 +11,11 @@ void Check<T>(T actual, T expected)
 
 Check(Routes.Parse(""), new Request(Route.Panel));
 Check(Routes.Parse("overlay"), new Request(Route.OverlayPanel));
+Check(Routes.Parse("seam"), new Request(Route.SeamPanel));
+Check(Routes.Parse(" SEAM "), new Request(Route.SeamPanel));
+Check(Routes.Parse("seam invalid"), new Request(Route.Help));
+Check(Routes.CanRun(Route.SeamPanel, false), true);
+Check(CommandReference.Sections.Any(s => s.Name == "Seam Fix (testing)" && s.Entries.Any(e => e.Command == "/xivkit seam")), true);
 Check(Routes.Parse(" OVERLAY "), new Request(Route.OverlayPanel));
 Check(Routes.Parse("overlay invalid"), new Request(Route.Help));
 Check(Routes.CanRun(Route.OverlayPanel, false), true);
@@ -168,7 +173,7 @@ Check(CommandReference.IsHelpRequest("  HELP "), true);
 Check(CommandReference.IsHelpRequest("housing help"), false);
 Check(CommandReference.IsHelpRequest("help extra"), false);
 var helpLines = CommandReference.ChatLines().ToArray();
-Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity, Overlay Tool");
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity, Overlay Tool, Seam Fix (testing)");
 Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);
