@@ -82,7 +82,7 @@ public sealed class Plugin : IDalamudPlugin
         configuration.RoomMatesProperty = 0;
         RefreshRoomMatesRules();
 
-        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open the feature panel, or use /xivkit help for all commands." }))
+        if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open XIVKit.", ShowInHelp = true }))
         {
             housing.Dispose();
             throw new InvalidOperationException("The /xivkit command is already registered.");
@@ -90,11 +90,11 @@ public sealed class Plugin : IDalamudPlugin
 
         configuration.Friends ??= new FriendListSettings();
         friends = new FriendListWindow(configuration.Friends, pluginInterface, framework, client, player, objects, conditions, data, log, SaveSettings, Print);
-        friendCommandRegistered = commands.AddHandler("/jfl", new CommandInfo((_, _) => friends.Toggle()) { HelpMessage = "Open or close Jam's Friend List." });
+        friendCommandRegistered = commands.AddHandler("/jfl", new CommandInfo((_, _) => friends.Toggle()) { HelpMessage = "Open or close Jam's Friend List.", ShowInHelp = false });
         if (!friendCommandRegistered) log.Warning("/jfl already registered; use Open in XIVKit Features instead.");
         configuration.ZoneQuantity ??= new ZoneQuantitySettings();
         zoneQuantity = new ZoneQuantityWindow(configuration.ZoneQuantity, framework, gameConfig, client, player, conditions, data, log, SaveSettings);
-        poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open Livepose toggles when enabled." });
+        poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open Livepose toggles when enabled.", ShowInHelp = false });
         pluginInterface.ActivePluginsChanged += OnOverlayPluginsChanged;
         RegisterOverlayCommand();
         chat.ChatMessage += OnRoomMatesTell;
@@ -424,7 +424,7 @@ public sealed class Plugin : IDalamudPlugin
             if (!ReferenceEquals(current, overlayCommand)) overlayCommand = null;
             return;
         }
-        var info = new CommandInfo((_, _) => OpenOverlay()) { HelpMessage = "Open or close XIVKit's Overlay Tool." };
+        var info = new CommandInfo((_, _) => OpenOverlay()) { HelpMessage = "Open or close XIVKit's Overlay Tool.", ShowInHelp = false };
         overlayCommand = commands.AddHandler(OverlayCommand, info) ? info : null;
     }
 
