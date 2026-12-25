@@ -46,6 +46,28 @@ internal static class PoseInput
         if(edits.Count==0)throw new InvalidDataException("This LivePose has no edits.");
         return edits;
     }
+    // Older game animations use the model-qualified root name while current base SKLBs use n_root.
+    // Only the base skeleton fetched for the PAP's own model may use this narrow alias.
+    internal static bool SkeletonNameMatches(string? binding, string? skeleton, string? root, ushort model, bool automaticBase, bool completeTracks)
+    {
+        if(!string.IsNullOrEmpty(binding)&&binding==skeleton)return true;
+        if(!automaticBase||root!="n_root"||model is <1 or >9999)return false;
+        string legacy="c"+model.ToString("D4",System.Globalization.CultureInfo.InvariantCulture)+"_0:mdl:n_root";
+        if(skeleton!="n_root"&&skeleton!=legacy)return false;
+        if(binding=="n_root"||binding==legacy)return true;
+        // Unnamed author exports have no identity beyond the exact source model header.
+        // Accept only a complete, validated base-bone binding; never guess a partial rig.
+        return string.IsNullOrEmpty(binding)&&completeTracks;
+    }
+    internal static short[] TrackMap(ReadOnlySpan<short> map,int tracks,int slots)
+    {
+        if(tracks<0||slots<0||slots>4096||tracks>slots||(map.Length!=0&&map.Length!=tracks))
+            throw new InvalidDataException("Animation track count doesn't fit the source skeleton.");
+        var result=map.IsEmpty?Enumerable.Range(0,tracks).Select(i=>(short)i).ToArray():map.ToArray();
+        var seen=new HashSet<short>();
+        foreach(short slot in result)if(slot<0||slot>=slots||!seen.Add(slot))throw new InvalidDataException("Invalid or duplicate animation track mapping.");
+        return result;
+    }
     static float Num(JsonElement e,string p){var v=e.GetProperty(p).GetSingle();if(!float.IsFinite(v))throw new InvalidDataException("Non-finite pose value.");return v;}
     static Vector3 Vec(JsonElement e,string p,Vector3 fallback)=>e.TryGetProperty(p,out var v)?new(Num(v,"X"),Num(v,"Y"),Num(v,"Z")):fallback;
     internal static bool Protected(string n)=>n is "j_kubi" or "j_kao" or "j_atama" or "n_root" or "j_root" || n.StartsWith("j_f_",StringComparison.Ordinal) || n.Contains("head",StringComparison.OrdinalIgnoreCase) || n.Contains("neck",StringComparison.OrdinalIgnoreCase) || n.Contains("eye",StringComparison.OrdinalIgnoreCase);

@@ -12,7 +12,7 @@ internal static unsafe class Bake
 {
     // Private loaded animation graph, never the active actor's pose.
     // The game-thread caller explicitly triggers this operation.
-    internal static byte[] Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory, bool allEntries=false)
+    internal static byte[] Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory, bool allEntries=false,bool automaticBase=true)
     {
         native.EnsureAvailable();
         var pap=new AnimationPap(input);
@@ -36,11 +36,14 @@ internal static unsafe class Bake
         if(original->Type!=hkaAnimation.AnimationType.SplineCompressedAnimation && original->Type!=hkaAnimation.AnimationType.InterleavedAnimation)
             throw new InvalidDataException("First build supports spline and interleaved clips only (not predictive/quantized).");
         var skel=skelDoc.Container->Skeletons[0].ptr;
-        if(skel==null||string.IsNullOrEmpty(binding->OriginalSkeletonName.String)||binding->OriginalSkeletonName.String!=skel->Name.String)
-            throw new InvalidDataException("Source skeleton name doesn't match this animation.");
-        AnimationNative.Sampler.Validate(skel,binding);
+        if(skel==null||skel->Bones.Length is <1 or >4096)throw new InvalidDataException("Missing or invalid source skeleton.");
+        AnimationNative.ValidateArray(skel->Bones,4096,"source skeleton bones");
         int n=skel->Bones.Length, tracks=original->NumberOfTransformTracks, floats=original->NumberOfFloatTracks;
-        var mapped=new bool[n];for(int t=0;t<tracks;t++)mapped[binding->TransformTrackToBoneIndices[t]]=true;
+        var sampleBinding=SamplingBinding(arena,binding,skel);
+        AnimationNative.Sampler.Validate(skel,sampleBinding);
+        if(!PoseInput.SkeletonNameMatches(binding->OriginalSkeletonName.String,skel->Name.String,skel->Bones[0].Name.String,pap.ModelId,automaticBase,tracks==n))
+            throw new InvalidDataException($"Source skeleton name doesn't match this animation (PAP c{pap.ModelId:D4}: '{binding->OriginalSkeletonName.String ?? "<unnamed>"}', SKLB: '{skel->Name.String ?? "<unnamed>"}'; {tracks}/{n} bone tracks).");
+        var mapped=new bool[n];for(int t=0;t<tracks;t++)mapped[sampleBinding->TransformTrackToBoneIndices[t]]=true;
         var names=new Dictionary<string,int>(StringComparer.Ordinal);var protectedBones=new bool[n];
         for(int i=0;i<n;i++)
         {
@@ -75,7 +78,7 @@ internal static unsafe class Bake
         result->Transforms=arena.Array<hkQsTransformf>(checked(frames*tracks));
         result->Floats=arena.Array<float>(checked(frames*floats));
         float Time(int f)=>original->Duration*(f/(float)(frames-1));
-        using(var sampler=new AnimationNative.Sampler(skel,arena.BorrowBinding(binding)))
+        using(var sampler=new AnimationNative.Sampler(skel,sampleBinding))
         {
             for(int f=0;f<frames;f++)
             {
@@ -113,10 +116,10 @@ internal static unsafe class Bake
                 }
                 for(int t=0;t<tracks;t++)
                 {
-                    int bone=binding->TransformTrackToBoneIndices[t];
+                    int bone=sampleBinding->TransformTrackToBoneIndices[t];
                     result->Transforms[f*tracks+t]=protectedBones[bone]?before[bone]:local->Data[bone];
                 }
-                for(int t=0;t<floats;t++){var v=sampler.Floats[binding->FloatTrackToFloatSlotIndices[t]];if(!float.IsFinite(v))throw new InvalidDataException("Invalid float track.");result->Floats[f*floats+t]=v;}
+                for(int t=0;t<floats;t++){var v=sampler.Floats[sampleBinding->FloatTrackToFloatSlotIndices[t]];if(!float.IsFinite(v))throw new InvalidDataException("Invalid float track.");result->Floats[f*floats+t]=v;}
             }
         }
         var replacement=arena.BorrowBinding(binding);
@@ -147,18 +150,18 @@ internal static unsafe class Bake
             }
             var vb=verify.Container->Bindings[index].ptr;
             if(AnimationNative.MetadataFingerprint(vb)!=meta)throw new InvalidDataException("Animation duration, annotations or float binding changed.");
-            if(vb->TransformTrackToBoneIndices.Length!=tracks)throw new InvalidDataException("Track count changed.");
-            for(int t=0;t<tracks;t++)if(vb->TransformTrackToBoneIndices[t]!=binding->TransformTrackToBoneIndices[t])throw new InvalidDataException("Track binding changed.");
-            using(var check=new AnimationNative.Sampler(skel,arena.BorrowBinding(vb)))
+            if(vb->TransformTrackToBoneIndices.Length!=binding->TransformTrackToBoneIndices.Length)throw new InvalidDataException("Track count changed.");
+            for(int t=0;t<binding->TransformTrackToBoneIndices.Length;t++)if(vb->TransformTrackToBoneIndices[t]!=binding->TransformTrackToBoneIndices[t])throw new InvalidDataException("Track binding changed.");
+            using(var check=new AnimationNative.Sampler(skel,SamplingBinding(arena,vb,skel)))
             {
                 for(int f=0;f<frames;f++)
                 {
                     check.Sample(Time(f));
                     for(int t=0;t<tracks;t++)
-                        if(!AnimationNative.Near(result->Transforms[f*tracks+t],check.Transforms[binding->TransformTrackToBoneIndices[t]],0.002f))
+                        if(!AnimationNative.Near(result->Transforms[f*tracks+t],check.Transforms[sampleBinding->TransformTrackToBoneIndices[t]],0.002f))
                             throw new InvalidDataException("Output failed sampled-pose verification (frame "+f+").");
                     for(int t=0;t<floats;t++)
-                        if(Math.Abs(result->Floats[f*floats+t]-check.Floats[binding->FloatTrackToFloatSlotIndices[t]])>0.002f)
+                        if(Math.Abs(result->Floats[f*floats+t]-check.Floats[sampleBinding->FloatTrackToFloatSlotIndices[t]])>0.002f)
                             throw new InvalidDataException("Output changed a float channel.");
                 }
             }
@@ -172,5 +175,20 @@ internal static unsafe class Bake
             if(compressed!=null){compressed->ExtractedMotion=default;compressed->AnnotationTracks=default;compressed->VirtDtor(0);}
             if(File.Exists(file))File.Delete(file);if(File.Exists(motion))File.Delete(motion);
         }
+    }
+    // Havok permits implicit identity channel mappings. Normalize only the temporary sampler copy;
+    // the serialized binding keeps the original arrays and skeleton metadata byte-for-byte in meaning.
+    static hkaAnimationBinding* SamplingBinding(AnimationNative.Arena arena,hkaAnimationBinding* binding,hkaSkeleton* skeleton)
+    {
+        var a=binding->Animation.ptr;
+        AnimationNative.ValidateArray(binding->TransformTrackToBoneIndices,4096,"transform bindings");
+        AnimationNative.ValidateArray(binding->FloatTrackToFloatSlotIndices,4096,"float bindings");
+        var bones=PoseInput.TrackMap(new ReadOnlySpan<short>(binding->TransformTrackToBoneIndices.Data,binding->TransformTrackToBoneIndices.Length),a->NumberOfTransformTracks,skeleton->Bones.Length);
+        var floats=PoseInput.TrackMap(new ReadOnlySpan<short>(binding->FloatTrackToFloatSlotIndices.Data,binding->FloatTrackToFloatSlotIndices.Length),a->NumberOfFloatTracks,skeleton->FloatSlots.Length);
+        var copy=arena.BorrowBinding(binding);
+        copy->OriginalSkeletonName=skeleton->Name;
+        copy->TransformTrackToBoneIndices=arena.Copy<short>(bones);
+        copy->FloatTrackToFloatSlotIndices=arena.Copy<short>(floats);
+        return copy;
     }
 }

@@ -190,7 +190,7 @@ internal sealed class PoseWindow : IDisposable
                 // Default to the base skeleton for the PAP header, not a different race's active skeleton.
                 byte[] skeleton=skOverride.Length>0?ReadSkeleton(skOverride):data.GetFile(skPath)?.Data??throw new InvalidDataException("Game skeleton unavailable.");
                 var native=new AnimationNative(scanner);
-                return Bake.Run(native,input,skeleton,entry,offsetList,Path.Combine(pi.GetPluginConfigDirectory(),"temporary-bake"));
+                return Bake.Run(native,input,skeleton,entry,offsetList,Path.Combine(pi.GetPluginConfigDirectory(),"temporary-bake"),automaticBase:skOverride.Length==0);
             });
             if(disposed)return;
             await Task.Run(()=>ModFiles.Save(output,modName,selected.GamePath,generated));
