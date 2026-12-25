@@ -8,7 +8,7 @@ Some smol QoL tweaks for our smol indie company game!!
 - **Friend List:** Search and sort friends, with optional automatic refresh every 5 or 10 minutes. (/jfl)
 - **Zone Quantity:** Set a default character and object quantity with per-zone overrides. (/xivkit quantity)
 - **Livepose toggles:** Bake LivePose tweaks into the active animation, export a local PMP or add a toggle. (/jampose)
-- **Overlay Tool:** Layer and edit transparent body tattoo PNGs and normal maps, preview and export a local PMP. Requires Penumbra. (/jamoverlay or /xivkit overlay)
+- **Overlay Tool:** Layer and edit transparent body tattoo PNGs and normal maps, preview and export a local PMP, optionally bake to compatible Bibo+, Gen3/Eve and Gen2 female-body UVs. Requires Penumbra. (/jamoverlay or /xivkit overlay)
 - [XIVKit GPLv3 license](XIVKit/LICENSE) · [Credits](XIVKit/THIRD-PARTY-NOTICES.md)
 
 

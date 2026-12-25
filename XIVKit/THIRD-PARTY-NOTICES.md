@@ -8,4 +8,28 @@ Build: use .NET 10 SDK and the compatible Dalamud API 15 host references (set Da
 
 Overlay Tool incorporates Jam's Overlay Tool 0.1.0.13 source (color/normal compositing, PNG handling and non-destructive piece editor). It uses the Windows .NET System.Drawing implementation and public Penumbra IPC; no additional package, external license key, image library, artwork, or generated texture is distributed. The original standalone distribution is independent. Offline regression fixtures are synthetic. Run XIVKit.Tests/Test-Overlay.ps1 with PowerShell 7.6 against a completed XIVKit build to exercise the exact compiled compositor and editor.
 
+UV baking uses pre-calculated Bibo+ and Gen3 transfer-coordinate maps by Sebastina/Sebane1 (LooseTextureCompilerCore, MIT, https://github.com/Sebane1/LooseTextureCompilerCore), distributed by Proteus at https://github.com/solona-m/proteus/releases/tag/uvmaps-v1. The files are downloaded only for an explicitly requested bake if no verified local copy exists, and checked by exact length and SHA-256. No map data, model geometry, or external image library is bundled. The MIT notice follows. See the Proteus UV maps documentation for provenance: https://github.com/solona-m/proteus/blob/main/docs/uvmaps.md. Proteus is not a runtime dependency.
+
+### MIT license (UV transfer map data)
+
+Copyright (c) 2023 Sebastina
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 This program is distributed WITHOUT ANY WARRANTY; see GPLv3 for details. FFXIV and the referenced plugins are independent projects.

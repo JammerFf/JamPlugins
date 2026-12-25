@@ -50,6 +50,12 @@ internal sealed class OverlayWindow : IDisposable
     private string? editorBasePath;
     private string editorBaseTarget="",editorBaseOverride="";
     private bool allowSharedPreview = OverlayEngine.DefaultAllowSharedPreview;
+    private bool bakeOtherUvs, gen2KeepLeft;
+    private int sourceUvChoice;
+    private readonly string uvCache;
+    private readonly string? proteusMaps;
+    private readonly CancellationTokenSource bakeLifetime = new();
+    private (string Label,string Path)[] bakedPictures = [];
 
     public OverlayWindow(IDalamudPluginInterface pi, IFramework framework, IObjectTable objects,
         IDataManager data, ITextureProvider textures, IPluginLog log)
@@ -65,7 +71,11 @@ internal sealed class OverlayWindow : IDisposable
         add=pi.GetIpcSubscriber<string,Guid,Dictionary<string,string>,string,int,int>("Penumbra.AddTemporaryMod.V5");
         remove=pi.GetIpcSubscriber<string,Guid,int,int>("Penumbra.RemoveTemporaryMod.V5");
         redraw=pi.GetIpcSubscriber<int,int,object>("Penumbra.RedrawObject.V5");
-        workspace=Path.Combine(pi.GetPluginConfigDirectory(),"overlay-renders",Guid.NewGuid().ToString("N"));
+        string config=pi.GetPluginConfigDirectory();
+        workspace=Path.Combine(config,"overlay-renders",Guid.NewGuid().ToString("N"));
+        uvCache=Path.Combine(config,"uv-maps");
+        var parent=Path.GetDirectoryName(config);
+        proteusMaps=parent is null?null:Path.Combine(parent,"Proteus","uvmaps");
     }
     internal bool Busy => busy;
     internal void Toggle() { if (disposed) return; if (open) TryClose(); else open=true; }
@@ -123,6 +133,7 @@ internal sealed class OverlayWindow : IDisposable
             {
                 choices=await framework.RunOnFrameworkThread(() => {RequirePenumbra(); return FindTargets(PlayerIndex());});
                 gamePath=OverlayEngine.PickScannedTarget(choices);
+                if(bakeOtherUvs){picture=null;bakedPictures=[];editorBasePath=null;}
                 status=choices.Length==0 ? "No exposed body color texture found. Try a glamour that shows skin and redraw in Penumbra, or paste its game path." : $"Found {choices.Length} skin texture(s).";
             });
             if(choices.Length>0 && ImGui.BeginCombo("Detected skin",gamePath.Length==0?"Pick one":gamePath))
@@ -141,6 +152,17 @@ internal sealed class OverlayWindow : IDisposable
             }
             ImGui.TextUnformatted(overrideBase.Length==0?"Base: currently active skin from Penumbra":"Base: "+Path.GetFileName(overrideBase));
             ImGui.Separator();
+            if(ImGui.Checkbox("Bake to other body UVs",ref bakeOtherUvs))
+            {
+                picture=null; bakedPictures=[]; editorBasePath=null;
+            }
+            if(bakeOtherUvs)
+            {
+                if(ImGui.Combo("Source UV (all layers)",ref sourceUvChoice,"Same as selected skin\0Bibo+\0Gen3 / Eve\0Gen2 / vanilla\0"))
+                {picture=null;bakedPictures=[];editorBasePath=null;}
+                ImGui.Checkbox("Gen2: keep left side instead of right",ref gen2KeepLeft);
+                ImGui.TextWrapped("Bibo+, Gen3/Eve and Gen2 female-body layouts. Gen2 mirrors one side, so asymmetric artwork cannot be preserved exactly. First use may download a verified 128 MiB map per direction. Normal-map orientation is experimental.");
+            }
             ImGui.BeginDisabled(layers.Count>=OverlayEngine.MaxLayers);
             if(ImGui.Button("Add tattoo PNG"))
                 dialogs.OpenFileDialog("Add a transparent tattoo PNG",".png",(ok,path)=>
@@ -218,6 +240,11 @@ internal sealed class OverlayWindow : IDisposable
             ImGui.EndDisabled();
             ImGui.TextWrapped("Character preview uses your active collection. Pause appearance sync first if you want to keep edits private. Other characters in the same collection may also show the preview on your client.");
             ImGui.TextWrapped(status);
+            if(bakedPictures.Length>1 && ImGui.BeginCombo("Preview UV",bakedPictures.FirstOrDefault(x=>x.Path==picture).Label??"Select layout"))
+            {
+                foreach(var option in bakedPictures)if(ImGui.Selectable(option.Label,option.Path==picture))picture=option.Path;
+                ImGui.EndCombo();
+            }
             if(picture is { } pic && textures.GetFromFile(pic).TryGetWrap(out var wrap,out _) && wrap is not null)
             {
                 float side=Math.Min(260,ImGui.GetContentRegionAvail().X);
@@ -233,7 +260,7 @@ internal sealed class OverlayWindow : IDisposable
     {
         if(layers.Count==0){status="Add a tattoo PNG first.";return;}
         editorOpen=true;
-        editorAutoPreview=activeCollection is null && OverlayEngine.IsBodyColor(gamePath.Trim().ToLowerInvariant()) &&
+        editorAutoPreview=!bakeOtherUvs && activeCollection is null && OverlayEngine.IsBodyColor(gamePath.Trim().ToLowerInvariant()) &&
             (editorBasePath is null || editorBaseTarget!=gamePath.Trim().ToLowerInvariant() || editorBaseOverride!=overrideBase);
         SelectEditorLayer(Math.Clamp(editorLayer,0,layers.Count-1));
     }
@@ -450,6 +477,8 @@ internal sealed class OverlayWindow : IDisposable
     private enum Mode{Image,Character,Export}
     private void Render(Mode mode,string? export=null)
     {
+        if(bakeOtherUvs){RenderBaked(mode,export);return;}
+        bakedPictures=[];
         string target=gamePath.Trim().ToLowerInvariant(), baseFile=overrideBase;
         Layer[] stack=layers.ToArray();
         bool allowShared=allowSharedPreview;
@@ -558,6 +587,160 @@ internal sealed class OverlayWindow : IDisposable
             });
         });
     }
+    private sealed record ResolvedBake(UvBakeTarget Target,string ColorSource,string? NormalSource);
+    private IReadOnlyList<ResolvedBake> ResolveBakeTargets(ushort player,string target,bool normals)
+    {
+        if(objects.LocalPlayer?.Customize[(int)Dalamud.Game.ClientState.Objects.Enums.CustomizeIndex.Gender]!=1)
+            throw new InvalidOperationException("Cross-UV baking currently supports female Bibo+, Gen3 and Gen2 body layouts only.");
+        var worn=resourcePaths.InvokeFunc(new ushort[]{player}).FirstOrDefault()?.Values.SelectMany(x=>x).Distinct(StringComparer.Ordinal).ToArray()??[];
+        if(!worn.Contains(target,StringComparer.Ordinal))throw new InvalidOperationException("Scan your worn skin first.");
+        byte[]? ReadMaterial(string path)
+        {
+            string resolved=resolvePath.InvokeFunc(path);
+            if(!Path.IsPathFullyQualified(resolved))return data.GetFile(string.IsNullOrEmpty(resolved)?path:resolved)?.Data;
+            if(resolved.StartsWith(@"\\",StringComparison.Ordinal)||!File.Exists(resolved))return null;
+            var info=new FileInfo(resolved);
+            if(info.Length is <16 or >65535)throw new InvalidDataException("Invalid body material file size.");
+            return File.ReadAllBytes(resolved);
+        }
+        bool Exists(string path)
+        {
+            var resolved=resolvePath.InvokeFunc(path);
+            return Path.IsPathFullyQualified(resolved)?!resolved.StartsWith(@"\\",StringComparison.Ordinal)&&File.Exists(resolved):data.FileExists(string.IsNullOrEmpty(resolved)?path:resolved);
+        }
+        return BodyUvMaterials.Discover(target,worn,ReadMaterial,Exists,normals)
+            .Select(t=>new ResolvedBake(t,resolvePath.InvokeFunc(t.Color),t.Normal is null?null:resolvePath.InvokeFunc(t.Normal))).ToArray();
+    }
+    private void RenderBaked(Mode mode,string? export)
+    {
+        if(busy||disposed)return;
+        string target=gamePath.Trim().ToLowerInvariant(),baseFile=overrideBase;
+        Layer[] stack=layers.ToArray();
+        bool allowShared=allowSharedPreview,left=gen2KeepLeft;
+        int sourceChoice=sourceUvChoice;
+        picture=null;bakedPictures=[];
+        var cancel=bakeLifetime.Token;
+        Run(async()=>
+        {
+            if(!OverlayEngine.IsBodyColor(target)||!stack.Any(x=>x.Visible&&x.Opacity>0))throw new InvalidDataException("Scan a body skin and add a visible tattoo PNG first.");
+            bool normals=stack.Any(x=>x.Visible&&x.Opacity>0&&x.NormalPath is not null);
+            if(mode==Mode.Export && (export is null||!Path.IsPathFullyQualified(export)||export.StartsWith(@"\\",StringComparison.Ordinal)||
+                !string.Equals(Path.GetExtension(export),".pmp",StringComparison.OrdinalIgnoreCase)||File.Exists(export)))
+                throw new IOException("Choose a new local .pmp filename.");
+            var (player,collection,plan)=await framework.RunOnFrameworkThread(()=>
+            {
+                Alive();RequirePenumbra();
+                ushort idx=PlayerIndex();Guid id=PreviewCollection(idx,mode==Mode.Character?allowShared:true);
+                Clear();
+                return (idx,id,ResolveBakeTargets(idx,target,normals));
+            });
+            if(plan.Select(x=>x.Target.Layout).Distinct().Count()<2)
+                throw new InvalidOperationException("No other compatible body materials are enabled. Enable your body's Gen2/Gen3/Bibo compatibility textures and scan again.");
+            BodyUv source=sourceChoice==0?plan[0].Target.Layout:(BodyUv)(sourceChoice-1);
+            string render=Path.Combine(workspace,Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(render);
+            var results=new List<OverlayEngine.BakedTexture>();
+            var previewFiles=new List<(string Label,string Path)>();
+            string? sourceBase=null;
+            int index=0;
+            async Task<string> ReadBase(string path,string resolved,string folder,string label)
+            {
+                string input=resolved;
+                if(!Path.IsPathFullyQualified(input))
+                {
+                    string vanilla=string.IsNullOrEmpty(input)?path:input;
+                    string local=Path.Combine(folder,label+".tex");
+                    var contents=await framework.RunOnFrameworkThread(()=>data.GetFile(vanilla)?.Data??throw new FileNotFoundException("Couldn't read the active game texture."));
+                    await File.WriteAllBytesAsync(local,contents,cancel);input=local;
+                }
+                string png=Path.Combine(folder,label+".png"),read=input;
+                await framework.RunOnFrameworkThread(async()=>{Alive();await convert.InvokeFunc(read,png,TexturePng,false);});
+                if(!File.Exists(png))throw new IOException("Penumbra couldn't read a target base texture.");
+                return png;
+            }
+            async Task<string> Texture(string png,string output)
+            {
+                await framework.RunOnFrameworkThread(async()=>{Alive();await convert.InvokeFunc(png,output,TextureRgba,true);});
+                if(!File.Exists(output)||new FileInfo(output).Length<=80)throw new IOException("Penumbra didn't produce a texture.");
+                return output;
+            }
+            // One target at a time; maps/pixels aren't kept by the plugin once the job finishes.
+            // Reuse a single direction within this job if Gen2 is reached through the same map.
+            var maps=new Dictionary<(BodyUv From,BodyUv To),UvMapData>();
+            foreach(var item in plan)
+            {
+                cancel.ThrowIfCancellationRequested();Alive();
+                string folder=Path.Combine(render,(index++).ToString());Directory.CreateDirectory(folder);
+                var t=item.Target;
+                await framework.RunOnFrameworkThread(()=>status=$"Baking {t.Layout} ({index}/{plan.Count})...");
+                string basePng=t.Color==target&&baseFile.Length>0?baseFile:await ReadBase(t.Color,item.ColorSource,folder,"base");
+                if(t.Layout==source&&sourceBase is null)sourceBase=basePng;
+                UvBaker? baker=null;
+                if(source!=t.Layout)
+                {
+                    UvMapData? map=null;
+                    if(UvBaker.RequiredMap(source,t.Layout) is { } pair)
+                    {
+                        if(!maps.TryGetValue(pair,out map))
+                        {
+                            await framework.RunOnFrameworkThread(()=>status="Loading verified UV map (downloads once if missing)...");
+                            map=await UvMapData.GetAsync(uvCache,proteusMaps,pair.From,pair.To,cancel);
+                            maps.Add(pair,map);
+                        }
+                    }
+                    baker=new UvBaker(source,t.Layout,map,left);
+                }
+                string colorPng=Path.Combine(folder,"composite.png");
+                await Task.Run(()=>OverlayEngine.CompositeBaked(basePng,stack,colorPng,false,baker,cancel),cancel);
+                previewFiles.Add(($"{t.Layout} ({Path.GetFileName(t.Color)})",colorPng));
+                string? normalPng=null;
+                if(t.Normal is not null)
+                {
+                    var normalBase=await ReadBase(t.Normal,item.NormalSource??"",folder,"base-normal");
+                    normalPng=Path.Combine(folder,"composite-normal.png");
+                    await Task.Run(()=>OverlayEngine.CompositeBaked(normalBase,stack,normalPng,true,baker,cancel),cancel);
+                }
+                if(mode!=Mode.Image)
+                {
+                    string color=await Texture(colorPng,Path.Combine(folder,"overlay.tex"));
+                    string? normal=normalPng is null?null:await Texture(normalPng,Path.Combine(folder,"overlay-normal.tex"));
+                    results.Add(new(t,color,normal));
+                }
+            }
+            maps.Clear();
+            if(mode!=Mode.Image)
+                await framework.RunOnFrameworkThread(()=>
+                {
+                    Alive();RequirePenumbra();
+                    ushort now=PlayerIndex();
+                    if(now!=player||PreviewCollection(now,mode==Mode.Character?allowShared:true)!=collection||
+                        !ResolveBakeTargets(now,target,normals).SequenceEqual(plan))
+                        throw new InvalidOperationException("Character, skin, or Penumbra collection changed during the bake. Scan and try again.");
+                    if(mode==Mode.Character)
+                    {
+                        var replacements=new Dictionary<string,string>(StringComparer.Ordinal);
+                        foreach(var t in results){replacements.Add(t.Target.Color,t.ColorFile);if(t.Target.Normal is not null&&t.NormalFile is not null)replacements.Add(t.Target.Normal,t.NormalFile);}
+                        int result=add.InvokeFunc(Tag,collection,replacements,string.Empty,Priority);
+                        if(result!=TemporarySuccess)throw new InvalidOperationException("Penumbra declined the preview: "+result);
+                        activeCollection=collection;redraw.InvokeAction(now,RedrawImmediate);
+                    }
+                });
+            if(mode==Mode.Export)
+            {
+                Alive();cancel.ThrowIfCancellationRequested();
+                await Task.Run(()=>OverlayEngine.ExportBakedPack(results,export!,Path.GetFileNameWithoutExtension(export!)),cancel);
+            }
+            await framework.RunOnFrameworkThread(()=>
+            {
+                Alive();bakedPictures=previewFiles.ToArray();picture=bakedPictures[0].Path;
+                editorBasePath=sourceBase;editorBaseTarget=target;editorBaseOverride=baseFile;
+                var layouts=plan.Select(p=>p.Target.Layout).Distinct().ToArray();
+                var missing=Enum.GetValues<BodyUv>().Where(x=>!layouts.Contains(x)).ToArray();
+                string summary=$"Baked {string.Join(", ",layouts)}. "+(missing.Length>0?$"Missing compatible materials: {string.Join(", ",missing)}. ":"");
+                status=summary+(mode==Mode.Export?"Saved "+Path.GetFileName(export!)+".":mode==Mode.Character?"Temporary preview applied.":"Choose a Preview UV to inspect.");
+            });
+        });
+    }
     private void Alive(){if(Volatile.Read(ref disposed))throw new OperationCanceledException();}
     private async void Run(Func<Task> action)
     {
@@ -577,6 +760,7 @@ internal sealed class OverlayWindow : IDisposable
     public void Dispose()
     {
         Volatile.Write(ref disposed,true);
+        bakeLifetime.Cancel();
         open=false; editorOpen=false; dragging=false; editorAutoPreview=false;
         dialogs.Reset();
         try{Clear();}

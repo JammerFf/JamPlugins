@@ -105,12 +105,16 @@ public static class OverlayEngine
     public static void CompositeNormals(string basePath,IReadOnlyList<Layer> layers,string output) =>
         CompositeMap(basePath,layers,output,true);
 
-    private static void CompositeMap(string basePath,IReadOnlyList<Layer> layers,string output,bool normals)
+    public static void CompositeBaked(string basePath,IReadOnlyList<Layer> layers,string output,bool normals,UvBaker? baker,CancellationToken cancel=default)
+        => CompositeMap(basePath,layers,output,normals,baker,cancel);
+
+    private static void CompositeMap(string basePath,IReadOnlyList<Layer> layers,string output,bool normals,UvBaker? baker=null,CancellationToken cancel=default)
     {
         if (layers.Count > MaxLayers) throw new InvalidDataException("Maximum eight layers.");
         using var background = LoadPng(basePath);
         foreach (var layer in layers)
         {
+            cancel.ThrowIfCancellationRequested();
             if (!layer.Visible || layer.Opacity <= 0) continue;
             string? source=normals?layer.NormalPath:layer.Path;
             if (string.IsNullOrEmpty(source)) continue;
@@ -123,7 +127,7 @@ public static class OverlayEngine
             if (!transparent)
                 throw new InvalidDataException($"{Path.GetFileName(source)} has no transparency. Export this layer with transparency around the design.");
             bool needsResize=overlay.Width!=background.Width || overlay.Height!=background.Height;
-            if (needsResize)
+            if (needsResize && baker is null)
             {
                 bool sameAspect = overlay.Width * background.Height == background.Width * overlay.Height;
                 if (!sameAspect && !layer.FitDifferentAspectRatio)
@@ -131,7 +135,7 @@ public static class OverlayEngine
             }
             using var edited=layer.Edit is { Changed:true } layout?layout.Apply(overlay,normals):null;
             var sourcePixels=edited??overlay;
-            using var resized=needsResize?sourcePixels.Resize(background.Width,background.Height):null;
+            using var resized=baker is not null?baker.Apply(sourcePixels,background.Width,background.Height,normals,cancel):needsResize?sourcePixels.Resize(background.Width,background.Height):null;
             var pixels=resized??sourcePixels;
             for(int y=0;y<background.Height;y++)
                 for(int x=0;x<background.Width;x++)
@@ -146,6 +150,56 @@ public static class OverlayEngine
         }
         using var file = new FileStream(output, FileMode.CreateNew, FileAccess.Write);
         background.Save(file);
+    }
+
+    public sealed record BakedTexture(UvBakeTarget Target,string ColorFile,string? NormalFile);
+
+    public static void ExportBakedPack(IReadOnlyList<BakedTexture> textures,string output,string name)
+    {
+        if(textures.Count is <1 or >12 || File.Exists(output))throw new IOException("Choose a new local PMP filename.");
+        var redirects=new Dictionary<string,string>(StringComparer.Ordinal);
+        var entries=new List<(string Source,string Entry)>();
+        for(int i=0;i<textures.Count;i++)
+        {
+            var t=textures[i];var target=t.Target;
+            if(!IsBodyColor(target.Color) || (target.Normal is null)!=(t.NormalFile is null) ||
+               (target.Normal is not null&&!IsMatchingNormal(target.Color,target.Normal)))
+                throw new InvalidDataException("Invalid body color/normal pair.");
+            string colorEntry=$"textures/uv-{i}-color.tex";
+            if(!redirects.TryAdd(target.Color,colorEntry))throw new InvalidDataException("Duplicate body texture redirect.");
+            entries.Add((t.ColorFile,colorEntry));
+            if(target.Normal is not null && t.NormalFile is not null)
+            {
+                string normalEntry=$"textures/uv-{i}-normal.tex";
+                if(!redirects.TryAdd(target.Normal,normalEntry))throw new InvalidDataException("Duplicate normal texture redirect.");
+                entries.Add((t.NormalFile,normalEntry));
+            }
+        }
+        // Stage beside the final pack; do not overwrite existing output or leave an incomplete PMP.
+        string temp=Path.Combine(Path.GetDirectoryName(output)!,Guid.NewGuid().ToString("N")+".tmp");
+        try
+        {
+            using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write))
+            using(var zip=new ZipArchive(file,ZipArchiveMode.Create))
+            {
+                void Write<T>(string entryName,T value)
+                {
+                    using var stream=zip.CreateEntry(entryName).Open();
+                    JsonSerializer.Serialize(stream,value,new JsonSerializerOptions{WriteIndented=true});
+                }
+                Write("meta.json",new{FileVersion=3,Name=name,Author="Local edit",Description="Local multi-UV texture composite. Check the original artists' terms before sharing.",Version="1.0",Website="",ModTags=Array.Empty<string>(),Image="",DefaultPreferredItems=Array.Empty<string>()});
+                Write("default_mod.json",new{Files=redirects,FileSwaps=new Dictionary<string,string>(),Manipulations=Array.Empty<object>()});
+                foreach(var (source,entry) in entries)
+                {
+                    using var input=File.OpenRead(source);
+                    if(input.Length==0)throw new IOException("A generated texture was empty.");
+                    using var dest=zip.CreateEntry(entry,CompressionLevel.Fastest).Open();
+                    input.CopyTo(dest);
+                }
+            }
+            File.Move(temp,output,false);
+        }
+        finally{if(File.Exists(temp))File.Delete(temp);}
     }
 
     public static void ExportPack(string texturePath,string target,string output,string name,string note) =>
