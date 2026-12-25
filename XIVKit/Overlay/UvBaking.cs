@@ -15,6 +15,7 @@ public sealed record UvBakeTarget(BodyUv Layout, string Color, string? Normal);
 public static class BodyUvMaterials
 {
     private static readonly Regex Material = new(@"\Achara/human/c(?:02|04|06|08|10|12|14|16|18)01/obj/body/b[0-9]{4}/material/v[0-9]{4}/mt_c[0-9]{4}b[0-9]{4}_(?:a|b|bibo|eve)\.mtrl\z", RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    public static BodyUv SourceFromIndex(int index) => index switch { 0 => BodyUv.Bibo, 1 => BodyUv.Gen3, 2 => BodyUv.Gen2, _ => throw new ArgumentOutOfRangeException(nameof(index)) };
     public static bool IsSupported(string path) => path.Length <= 200 && Material.IsMatch(path);
     public static BodyUv Layout(string path) => path.EndsWith("_bibo.mtrl") ? BodyUv.Bibo :
         path.EndsWith("_a.mtrl") ? BodyUv.Gen2 : BodyUv.Gen3;

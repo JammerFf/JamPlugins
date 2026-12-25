@@ -1,5 +1,5 @@
 # Tests on synthetic PNGs and material tables. Optional MapDirectory tests only public pinned maps.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.46'),[string]$MapDirectory='')
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.47'),[string]$MapDirectory='')
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
@@ -22,6 +22,10 @@ function Material([string[]]$paths)
 }
 try{
  $bibo=[JamsOverlayTool.BodyUv]::Bibo;$gen3=[JamsOverlayTool.BodyUv]::Gen3;$gen2=[JamsOverlayTool.BodyUv]::Gen2
+ Check ([JamsOverlayTool.BodyUvMaterials]::SourceFromIndex(0) -eq $bibo) 'Manual Bibo+ source is default index 0'
+ Check ([JamsOverlayTool.BodyUvMaterials]::SourceFromIndex(1) -eq $gen3) 'Manual Gen3 source is index 1'
+ Check ([JamsOverlayTool.BodyUvMaterials]::SourceFromIndex(2) -eq $gen2) 'Manual Gen2 source is index 2'
+ Reject { [JamsOverlayTool.BodyUvMaterials]::SourceFromIndex(3) } 'No removed automatic or fourth UV source'
  $red=[JamsOverlayTool.Rgba32]::new(220,20,10,255);$green=[JamsOverlayTool.Rgba32]::new(10,210,25,255)
  $source=[JamsOverlayTool.PngPixels]::new(256,256,[JamsOverlayTool.Rgba32]::new(0,0,0,0))
  for($x=16;$x -lt 48;$x++){for($y=50;$y -lt 90;$y++){$source[$x,$y]=$red}}

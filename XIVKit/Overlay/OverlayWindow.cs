@@ -51,7 +51,7 @@ internal sealed class OverlayWindow : IDisposable
     private string editorBaseTarget="",editorBaseOverride="";
     private bool allowSharedPreview = OverlayEngine.DefaultAllowSharedPreview;
     private bool bakeOtherUvs, gen2KeepLeft;
-    private int sourceUvChoice;
+    private int sourceUvChoice = 0; // Bibo+; choose the layout of the imported PNGs explicitly.
     private readonly string uvCache;
     private readonly string? proteusMaps;
     private readonly CancellationTokenSource bakeLifetime = new();
@@ -158,7 +158,7 @@ internal sealed class OverlayWindow : IDisposable
             }
             if(bakeOtherUvs)
             {
-                if(ImGui.Combo("Source UV (all layers)",ref sourceUvChoice,"Same as selected skin\0Bibo+\0Gen3 / Eve\0Gen2 / vanilla\0"))
+                if(ImGui.Combo("Source PNG UV (all layers)",ref sourceUvChoice,"Bibo+\0Gen3 / Eve\0Gen2 / vanilla\0"))
                 {picture=null;bakedPictures=[];editorBasePath=null;}
                 ImGui.Checkbox("Gen2: keep left side instead of right",ref gen2KeepLeft);
                 ImGui.TextWrapped("Bibo+, Gen3/Eve and Gen2 female-body layouts. Gen2 mirrors one side, so asymmetric artwork cannot be preserved exactly. First use may download a verified 128 MiB map per direction. Normal-map orientation is experimental.");
@@ -636,7 +636,7 @@ internal sealed class OverlayWindow : IDisposable
             });
             if(plan.Select(x=>x.Target.Layout).Distinct().Count()<2)
                 throw new InvalidOperationException("No other compatible body materials are enabled. Enable your body's Gen2/Gen3/Bibo compatibility textures and scan again.");
-            BodyUv source=sourceChoice==0?plan[0].Target.Layout:(BodyUv)(sourceChoice-1);
+            BodyUv source=BodyUvMaterials.SourceFromIndex(sourceChoice);
             string render=Path.Combine(workspace,Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(render);
             var results=new List<OverlayEngine.BakedTexture>();
