@@ -6,4 +6,6 @@ AnimationPap.cs and AnimationNative.cs adapted from [XIV Instant Edit](https://g
 
 Build: use .NET 10 SDK and the compatible Dalamud API 15 host references (set DalamudLibPath in JTweaks.csproj), or PowerShell 7.6 with .NET 10 and Roslyn reference assemblies, running XIVKit/Build.ps1 with a matching DalamudPath. No proprietary Havok SDK is distributed. Offline pose tests: XIVKit.Tests/PoseTests.csproj targets .NET 10 and contains synthetic input only.
 
+Overlay Tool incorporates Jam's Overlay Tool 0.1.0.13 source (color/normal compositing, PNG handling and non-destructive piece editor). It uses the Windows .NET System.Drawing implementation and public Penumbra IPC; no additional package, external license key, image library, artwork, or generated texture is distributed. The original standalone distribution is independent. Offline regression fixtures are synthetic. Run XIVKit.Tests/Test-Overlay.ps1 with PowerShell 7.6 against a completed XIVKit build to exercise the exact compiled compositor and editor.
+
 This program is distributed WITHOUT ANY WARRANTY; see GPLv3 for details. FFXIV and the referenced plugins are independent projects.

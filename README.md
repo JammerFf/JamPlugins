@@ -8,6 +8,7 @@ Some smol QoL tweaks for our smol indie company game!!
 - **Friend List:** Search and sort friends, with optional automatic refresh every 5 or 10 minutes. (/jfl)
 - **Zone Quantity:** Set a default character and object quantity with per-zone overrides. (/xivkit quantity)
 - **Livepose toggles:** Bake LivePose tweaks into the active animation, export a local PMP or add a toggle. (/jampose)
+- **Overlay Tool:** Layer and edit transparent body tattoo PNGs and normal maps, preview and export a local PMP. Requires Penumbra. (/jamoverlay or /xivkit overlay)
 - [XIVKit GPLv3 license](XIVKit/LICENSE) · [Credits](XIVKit/THIRD-PARTY-NOTICES.md)
 
 
@@ -27,7 +28,7 @@ An unofficial fork of XIV Instant Messenger by NightmareXIV for FINAL FANTASY XI
 
 # Jam's Overlay Tool
 
-Combine your skin and tattoo mods in game! Layer raw PNGs and normal maps, preview them on your character and export a Penumbra mod. Requires Penumbra.
+Combine your skin and tattoo mods in game! Now also available as an optional XIVKit feature. Disable the standalone plugin before using the integrated version. Requires Penumbra.
 
 ## Install
 

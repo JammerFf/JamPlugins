@@ -49,6 +49,11 @@ internal static class CommandReference
         [
             new(Root + " quantity", "Configure a default character and object quantity and zone-specific overrides."),
         ]),
+        new("Overlay Tool",
+        [
+            new("/jamoverlay", "Open or close Overlay Tool after enabling it in XIVKit."),
+            new(Root + " overlay", "Open or close Overlay Tool, including when /jamoverlay is unavailable."),
+        ], "Requires Penumbra. Disable the standalone Jam's Overlay Tool before using the integrated version."),
     ];
 
     internal static bool IsHelpRequest(string input) =>

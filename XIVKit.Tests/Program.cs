@@ -10,6 +10,12 @@ void Check<T>(T actual, T expected)
 }
 
 Check(Routes.Parse(""), new Request(Route.Panel));
+Check(Routes.Parse("overlay"), new Request(Route.OverlayPanel));
+Check(Routes.Parse(" OVERLAY "), new Request(Route.OverlayPanel));
+Check(Routes.Parse("overlay invalid"), new Request(Route.Help));
+Check(Routes.CanRun(Route.OverlayPanel, false), true);
+Check(CommandReference.Sections.Any(s => s.Name == "Overlay Tool" && s.Entries.Any(e => e.Command == "/jamoverlay")), true);
+Check(CommandReference.Sections.Any(s => s.Name == "Overlay Tool" && s.Entries.Any(e => e.Command == "/xivkit overlay")), true);
 Check(Routes.Parse(" Lights "), new Request(Route.Help));
 Check(Routes.Parse("housing"), new Request(Route.HousingPanel));
 Check(Routes.Parse("housing brightness"), new Request(Route.Brightness));
@@ -162,7 +168,7 @@ Check(CommandReference.IsHelpRequest("  HELP "), true);
 Check(CommandReference.IsHelpRequest("housing help"), false);
 Check(CommandReference.IsHelpRequest("help extra"), false);
 var helpLines = CommandReference.ChatLines().ToArray();
-Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity");
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity, Overlay Tool");
 Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);

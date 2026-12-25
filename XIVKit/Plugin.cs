@@ -10,6 +10,7 @@ using JTweaks.Housing;
 using JTweaks.Friends;
 using JTweaks.Display;
 using JamsPoseTool;
+using JamsOverlayTool;
 
 namespace JTweaks;
 
@@ -27,6 +28,12 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ZoneQuantityWindow zoneQuantity;
     private PoseWindow? poseWindow;
     private readonly Func<PoseWindow> createPoseWindow;
+    private OverlayWindow? overlayWindow;
+    private readonly Func<OverlayWindow> createOverlayWindow;
+    private CommandInfo? overlayCommand;
+    private int overlayPluginStateDirty = 1;
+    private bool standaloneOverlayLoaded;
+    private const string OverlayCommand = "/jamoverlay";
     private readonly bool poseCommandRegistered;
     private readonly bool friendCommandRegistered;
     private readonly List<GuestRemoteProfile> guestRemoteProfiles;
@@ -48,7 +55,7 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner, ITextureProvider textures)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -56,6 +63,7 @@ public sealed class Plugin : IDalamudPlugin
         this.log = log;
         configuration = pluginInterface.GetPluginConfig() as KitConfiguration ?? new();
         createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
+        createOverlayWindow = () => new OverlayWindow(pluginInterface, framework, objects, data, textures, log);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;
@@ -87,6 +95,8 @@ public sealed class Plugin : IDalamudPlugin
         configuration.ZoneQuantity ??= new ZoneQuantitySettings();
         zoneQuantity = new ZoneQuantityWindow(configuration.ZoneQuantity, framework, gameConfig, client, player, conditions, data, log, SaveSettings);
         poseCommandRegistered = commands.AddHandler("/jampose", new CommandInfo((_, _) => OpenPose()) { HelpMessage = "Open Livepose toggles when enabled." });
+        pluginInterface.ActivePluginsChanged += OnOverlayPluginsChanged;
+        RegisterOverlayCommand();
         chat.ChatMessage += OnRoomMatesTell;
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
@@ -118,6 +128,7 @@ public sealed class Plugin : IDalamudPlugin
         {
             case Route.Panel: kitOpen = !kitOpen; break;
             case Route.ZoneQuantityPanel: zoneQuantity.Toggle(); break;
+            case Route.OverlayPanel: OpenOverlay(); break;
             case Route.HousingPanel: TogglePanel(); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
@@ -392,6 +403,59 @@ public sealed class Plugin : IDalamudPlugin
         try { (poseWindow ??= createPoseWindow()).Show(); } catch (Exception ex) { log.Warning(ex, "Pose Tool unavailable."); Print("Could not open Pose Tool."); }
     }
 
+    private void OnOverlayPluginsChanged(IActivePluginsChangedEventArgs args) =>
+        Interlocked.Exchange(ref overlayPluginStateDirty, 1);
+
+    private bool StandaloneOverlayLoaded(bool force = false)
+    {
+        if (Interlocked.Exchange(ref overlayPluginStateDirty, 0) != 0 || force)
+            standaloneOverlayLoaded = pluginInterface.InstalledPlugins.Any(p =>
+                p.IsLoaded && string.Equals(p.InternalName, "JamsOverlayTool", StringComparison.OrdinalIgnoreCase));
+        return standaloneOverlayLoaded;
+    }
+
+
+    private void RegisterOverlayCommand()
+    {
+        if (!configuration.OverlayToolEnabled) return;
+        if (StandaloneOverlayLoaded()) { UnregisterOverlayCommand(); return; }
+        if (commands.Commands.TryGetValue(OverlayCommand, out var current))
+        {
+            if (!ReferenceEquals(current, overlayCommand)) overlayCommand = null;
+            return;
+        }
+        var info = new CommandInfo((_, _) => OpenOverlay()) { HelpMessage = "Open or close XIVKit's Overlay Tool." };
+        overlayCommand = commands.AddHandler(OverlayCommand, info) ? info : null;
+    }
+
+    private void UnregisterOverlayCommand()
+    {
+        if (overlayCommand is not null && commands.Commands.TryGetValue(OverlayCommand, out var current)
+            && ReferenceEquals(current, overlayCommand)) commands.RemoveHandler(OverlayCommand);
+        overlayCommand = null;
+    }
+
+    private void OpenOverlay()
+    {
+        if (!configuration.OverlayToolEnabled) { Print("Enable Overlay Tool in /xivkit first."); return; }
+        if (StandaloneOverlayLoaded(force: true)) { UnregisterOverlayCommand(); Print("Disable the standalone Jam's Overlay Tool before using the XIVKit version."); return; }
+        try { RegisterOverlayCommand(); (overlayWindow ??= createOverlayWindow()).Toggle(); }
+        catch (Exception ex) { log.Warning(ex, "Overlay Tool unavailable."); Print("Could not open Overlay Tool."); }
+    }
+
+    private void SetOverlayEnabled(bool enable)
+    {
+        if (!enable && overlayWindow is not null)
+        {
+            if (!overlayWindow.TryClose()) { Print("Wait until the overlay job finishes and clear any preview before disabling."); return; }
+            overlayWindow.Dispose();
+            overlayWindow = null;
+        }
+        configuration.OverlayToolEnabled = enable;
+        if (enable) { StandaloneOverlayLoaded(force: true); RegisterOverlayCommand(); } else UnregisterOverlayCommand();
+        SaveSettings();
+    }
+
     private void DrawFeatures()
     {
         ImGui.Spacing();
@@ -483,6 +547,22 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Button("Open##LivePoseToMod")) OpenPose();
         ImGui.EndDisabled();
         DrawFeatureDescription("Bake saved LivePose offsets into a selected animation, export a local PMP or add a toggle to the original mod (/jampose).");
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Spacing();
+        bool overlayEnabled = configuration.OverlayToolEnabled;
+        ImGui.BeginDisabled(overlayWindow?.Busy == true);
+        if (ImGui.Checkbox("Overlay Tool", ref overlayEnabled)) SetOverlayEnabled(overlayEnabled);
+        ImGui.EndDisabled();
+        bool standaloneLoaded = configuration.OverlayToolEnabled && standaloneOverlayLoaded;
+        ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.OverlayToolEnabled || standaloneLoaded);
+        if (ImGui.Button("Open##OverlayTool")) OpenOverlay();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("Layer and edit body tattoo PNGs, preview on your character, and export a local PMP. Requires Penumbra. (/jamoverlay or /xivkit overlay)");
+        if (standaloneLoaded) ImGui.TextWrapped("Disable the standalone Jam's Overlay Tool to use this version.");
+        else if (configuration.OverlayToolEnabled && overlayCommand is null)
+            ImGui.TextWrapped("/jamoverlay is already in use; open here or use /xivkit overlay.");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -532,12 +612,28 @@ public sealed class Plugin : IDalamudPlugin
 
     private void Draw()
     {
+        // Refresh command ownership only on plugin-list changes, not every frame.
+        if (configuration.OverlayToolEnabled && Volatile.Read(ref overlayPluginStateDirty) != 0)
+        {
+            if (StandaloneOverlayLoaded()) UnregisterOverlayCommand(); else RegisterOverlayCommand();
+        }
         DrawKit();
         DrawRoomMates();
         guestRemotes.Draw();
         friends.Draw();
         zoneQuantity.Draw();
         if (configuration.PoseToolEnabled) poseWindow?.Draw();
+        if (configuration.OverlayToolEnabled && overlayWindow is not null)
+        {
+            if (standaloneOverlayLoaded)
+            {
+                // Stop this instance and clear only its own temporary preview.
+                overlayWindow.Dispose();
+                overlayWindow = null;
+                Print("Overlay Tool closed because the standalone plugin was enabled.");
+            }
+            else overlayWindow.Draw();
+        }
         if (!panelOpen || !configuration.HousingEnabled) return;
 
         if (pickPropertyOnOpen)
@@ -569,6 +665,7 @@ public sealed class Plugin : IDalamudPlugin
 
     public void Dispose()
     {
+        pluginInterface.ActivePluginsChanged -= OnOverlayPluginsChanged;
         pluginInterface.UiBuilder.OpenConfigUi -= OpenKit;
         pluginInterface.UiBuilder.OpenMainUi -= OpenKit;
         pluginInterface.UiBuilder.Draw -= Draw;
@@ -576,6 +673,8 @@ public sealed class Plugin : IDalamudPlugin
         commands.RemoveHandler(Command);
         if (friendCommandRegistered) commands.RemoveHandler("/jfl");
         if (poseCommandRegistered) commands.RemoveHandler("/jampose");
+        UnregisterOverlayCommand();
+        overlayWindow?.Dispose();
         poseWindow?.Dispose();
         zoneQuantity.Dispose();
         friends.Dispose();
@@ -591,6 +690,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public FriendListSettings Friends { get; set; } = new();
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
     public bool PoseToolEnabled { get; set; } = false;
+    public bool OverlayToolEnabled { get; set; } = false;
     public string PoseImportFolder { get; set; } = "";
     public string PoseExportFolder { get; set; } = "";
     public bool GuestRemoteEnabled { get; set; }
