@@ -12,9 +12,10 @@ namespace JTweaks.Seam;
 // documented by Lumina and Penumbra.GameData; no native hooks or hard-coded race/UV tables.
 public static class SeamModels
 {
-    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv) { public Vector2 Density { get; init; } }
+    public record Frame(Vector3 Normal,Vector3 Tangent,Vector3 Bitangent);
+    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv) { public Vector2 Density { get; init; } public Frame? Basis {get;init;} }
     public record Mesh(string Material, Vertex[] Boundary, Vertex[][] Loops);
-    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample) { public Vector2 FaceDensity { get; init; } public Vector2 BodyDensity { get; init; } }
+    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample) { public Vector2 FaceDensity { get; init; } public Vector2 BodyDensity { get; init; } public Frame? FaceBasis {get;init;} public Frame? BodyBasis {get;init;} }
     public record Ring(Match[] Points, float Gap, bool RaceAdjusted=false);
     static ushort U16(byte[] b,int at)=>BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(at,2));
     static uint U32(byte[] b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(at,4));
@@ -40,6 +41,18 @@ public static class SeamModels
         return float.IsFinite(value.X)&&float.IsFinite(value.Y)&&value.X is >.001f and <10000f&&value.Y is >.001f and <10000f?value:Vector2.Zero;
     }
 
+    // Native NByte4 bitangent is stored in [0,1] with W handedness.
+    // Reconstruct tangent from B x N, rejecting unsupported/corrupted input.
+    public static Frame? MakeFrame(Vector3 normal,Vector3 bitangent,float handedness)
+    {
+        static bool Valid(Vector3 v)=>float.IsFinite(v.X)&&float.IsFinite(v.Y)&&float.IsFinite(v.Z)&&v.LengthSquared()>.5f&&v.LengthSquared()<1.5f;
+        if(!Valid(normal)||!Valid(bitangent)||!float.IsFinite(handedness)||MathF.Abs(handedness)<.8f)return null;
+        var n=Vector3.Normalize(normal);var b=bitangent-Vector3.Dot(bitangent,n)*n;
+        if(b.LengthSquared()<.5f)return null;
+        b=Vector3.Normalize(b);var t=Vector3.Normalize(Vector3.Cross(b,n))*MathF.Sign(handedness);
+        return new(n,t,b);
+    }
+
     public static Mesh[] Read(byte[] b)
     {
         Check(b.Length>=68&&b.Length<=64*1024*1024&&U32(b,0) is 0x01000005 or 0x01000006);
@@ -63,23 +76,29 @@ public static class SeamModels
             int m=mesh+36*j,n=U16(b,m),ni=I32(b,m+4),mat=U16(b,m+8),start=I32(b,m+16);
             Check(mat<mats&&n>0&&ni is >0 and <=600000&&ni%3==0&&((long)start+ni)*2<=isize);
             if(!names[mat].EndsWith(".mtrl",StringComparison.Ordinal))continue;
-            int pos=-1,uv=-1;
+            int pos=-1,uv=-1,normal=-1,bitangent=-1;
             for(int i=0;i<17;i++){int e=68+136*j+8*i;if(b[e]==255)break;if(b[e+4]!=0)continue;
-                if(b[e+3]==0)pos=e;if(b[e+3]==4)uv=e;}
+                if(b[e+3]==0)pos=e;if(b[e+3]==4)uv=e;if(b[e+3]==3)normal=e;if(b[e+3]==6)bitangent=e;}
             if(pos<0||uv<0)continue;
             Vector4 ReadAttr(int e,int i)
             {
                 int stream=b[e],type=b[e+2],off=b[e+1];Check(stream<3&&stream<(b[m+35]&3));
-                int stride=b[m+32+stream],size=type switch{1=>8,2=>12,3=>16,13=>4,14=>8,_=>0};
+                int stride=b[m+32+stream],size=type switch{1=>8,2=>12,3=>16,8=>4,13=>4,14=>8,_=>0};
                 Check(size>0&&off+size<=stride);
                 int p=checked(vbase+I32(b,m+20+4*stream)+stride*i+off);Check(p>=vbase&&p+size<=vbase+vsize);
                 return type switch{1=>new(F(b,p),F(b,p+4),0,0),2=>new(F(b,p),F(b,p+4),F(b,p+8),0),
-                 3=>new(F(b,p),F(b,p+4),F(b,p+8),F(b,p+12)),13=>new(H(b,p),H(b,p+2),0,0),
+                 3=>new(F(b,p),F(b,p+4),F(b,p+8),F(b,p+12)),8=>new Vector4(b[p],b[p+1],b[p+2],b[p+3])/255f,13=>new(H(b,p),H(b,p+2),0,0),
                  14=>new(H(b,p),H(b,p+2),H(b,p+4),H(b,p+6)),_=>default};
             }
-            var p3=new Vector3[n];var uvs=new Vector2[n];
+            var p3=new Vector3[n];var uvs=new Vector2[n];var frames=new Frame?[n];
+            bool supportsFrame=normal>=0&&bitangent>=0&&(b[normal+2] is 2 or 3 or 14)&&b[bitangent+2]==8;
             for(int i=0;i<n;i++){var p=ReadAttr(pos,i);var u=ReadAttr(uv,i);
                 p3[i]=new(p.X,p.Y,p.Z);uvs[i]=new(u.X,u.Y);
+                if(supportsFrame)
+                {
+                    var q=ReadAttr(normal,i);var v=ReadAttr(bitangent,i)*2-Vector4.One;
+                    frames[i]=MakeFrame(new(q.X,q.Y,q.Z),new(v.X,v.Y,v.Z),v.W);
+                }
                 Check(float.IsFinite(p.X)&&float.IsFinite(p.Y)&&float.IsFinite(p.Z)&&p3[i].LengthSquared()<100&&float.IsFinite(u.X)&&float.IsFinite(u.Y));}
             var edges=new Dictionary<(int,int),int>();var inward=new Vector2[n];var uses=new int[n];var density=new Vector2[n];var densityWeight=new float[n];
             for(int i=0;i<ni;i+=3)
@@ -98,7 +117,7 @@ public static class SeamModels
                 }
             }
             Vector2 Wrap(Vector2 a,Vector2 anchor)=>Vector2.Clamp(a-new Vector2(MathF.Floor(anchor.X),MathF.Floor(anchor.Y)),Vector2.Zero,Vector2.One);
-            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner)){Density=densityWeight[i]>0?density[i]/densityWeight[i]:Vector2.Zero};}
+            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner)){Density=densityWeight[i]>0?density[i]/densityWeight[i]:Vector2.Zero,Basis=frames[i]};}
             var boundary=edges.Where(e=>e.Value==1).SelectMany(e=>new[]{e.Key.Item1,e.Key.Item2}).Distinct()
                 .Where(i=>uses[i]>0&&MathF.Abs(uvs[i].X)<=2&&MathF.Abs(uvs[i].Y)<=2)
                 .Select(i=>MakeVertex(i)).ToArray();
@@ -161,7 +180,7 @@ public static class SeamModels
             for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++)
                 if(bins.TryGetValue((x+i,y+j,z+k),out var candidates))
                     foreach(var b in candidates){float d=Vector3.DistanceSquared(f.Position,b.Position);if(d<=dist){dist=d;best=b;}}
-            if(best is not null)points.Add((new Match(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv){FaceDensity=f.Density,BodyDensity=best.Density},MathF.Sqrt(dist)));
+            if(best is not null)points.Add((new Match(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv){FaceDensity=f.Density,BodyDensity=best.Density,FaceBasis=f.Basis,BodyBasis=best.Basis},MathF.Sqrt(dist)));
         }
         // Keep full circumference and both UV islands if duplicate vertices are present.
         if(points.Count<8||points.Count>2048)return null;
@@ -201,12 +220,12 @@ public static class SeamModels
         foreach(var f in anglesA)
         {
             var closest=anglesB.MinBy(v=>Dist(v.angle,f.angle));if(Dist(closest.angle,f.angle)>.80f)continue;
-            matches.Add(new Match(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample){FaceDensity=f.v.Density,BodyDensity=closest.v.BodyDensity});
+            matches.Add(new Match(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample){FaceDensity=f.v.Density,BodyDensity=closest.v.BodyDensity,FaceBasis=f.v.Basis,BodyBasis=closest.v.BodyBasis});
         }
         foreach(var q in anglesB)
         {
             var closest=anglesA.MinBy(v=>Dist(v.angle,q.angle));if(Dist(closest.angle,q.angle)>.80f)continue;
-            matches.Add(new Match(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample){FaceDensity=closest.v.Density,BodyDensity=q.v.BodyDensity});
+            matches.Add(new Match(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample){FaceDensity=closest.v.Density,BodyDensity=q.v.BodyDensity,FaceBasis=closest.v.Basis,BodyBasis=q.v.BodyBasis});
         }
         if(matches.Count<Math.Max(a.Length,reference.Points.Length)||matches.Count>2048)return null;
         return new(matches.Distinct().OrderBy(x=>MathF.Atan2(x.Position.Z-ac.Z,x.Position.X-ac.X)).ToArray(),reference.Gap,true);

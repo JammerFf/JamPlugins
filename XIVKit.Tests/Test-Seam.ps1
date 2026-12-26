@@ -1,6 +1,6 @@
 # Tests on generated pixel maps, synthetic material and synthetic geometry.
 # No running game, player configuration, or original mod modifications.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.49'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.50'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
@@ -159,6 +159,37 @@ try {
  Check ($auto.DensityMeasured -and [Math]::Abs($auto.Settings.Scale.X-80) -lt .001 -and [Math]::Abs($auto.Settings.Scale.Y-20) -lt .001) 'Automatic face density supports independent tuning'
  $fallback=[JTweaks.Seam.SeamMaterial]::MatchPores($ft,$bt,[JTweaks.Seam.SeamModels+Ring]::new([JTweaks.Seam.SeamModels+Match[]]@(),0,$false),$true,[Numerics.Vector2]::One)
  Check (!$fallback.DensityMeasured -and $fallback.Settings.Scale -eq $ft.Scale) 'Unavailable geometry keeps target scale instead of guessing'
+ # Tangent-aware normal map matching: a 90-degree UV rotation must rotate the
+ # encoded tilt, and skin tint / wetness / lip data must remain byte-identical.
+ $z=[Numerics.Vector3]::UnitZ;$y=[Numerics.Vector3]::UnitY;$nx=-[Numerics.Vector3]::UnitX
+ $frameA=[JTweaks.Seam.SeamModels]::MakeFrame($z,$y,1)
+ $frameB=[JTweaks.Seam.SeamModels]::MakeFrame($z,$nx,1)
+ Check ($null -ne $frameA -and $null -ne $frameB) 'Native packed normal basis reconstructs tangent frame'
+ $proj=[JTweaks.Seam.SeamSurface]::Project([Numerics.Vector2]::new(153,127.5),$frameB,$frameA)
+ Check ([Math]::Abs($proj.X-127.5) -lt .01 -and [Math]::Abs($proj.Y-153) -lt .01) 'Normal map tilt rotates across different UV orientations'
+ $mirror=[JTweaks.Seam.SeamModels]::MakeFrame($z,$y,-1)
+ $mirrorTilt=[JTweaks.Seam.SeamSurface]::Project([Numerics.Vector2]::new(153,127.5),$mirror,$frameA)
+ Check ([Math]::Abs($mirrorTilt.X-102) -lt .01 -and [Math]::Abs($mirrorTilt.Y-127.5) -lt .01) 'Mirrored tangent handedness is preserved'
+ foreach($point in $ring.Points){$point.FaceBasis=$frameA;$point.BodyBasis=$frameB}
+ Check ([JTweaks.Seam.SeamSurface]::Available($ring)) 'Compatible geometry exposes shading match'
+ $oldPixel=[JamsOverlayTool.Rgba32]::new(128,128,189,37)
+ $refPixel=[JamsOverlayTool.Rgba32]::new(153,128,42,255)
+ $t=[JamsOverlayTool.PngPixels]::new(256,256,$oldPixel);$r=[JamsOverlayTool.PngPixels]::new(128,128,$refPixel)
+ try{
+   $res=[JTweaks.Seam.SeamSurface]::Apply($t,$r,$ring,$true,1,.03,$token)
+   Check ($res.ChangedPixels -gt 100 -and $res.ChangedPixels -lt 256*256/3) 'Normal-map correction is confined to the seam'
+   Check ($res.EstimatedAfter -lt $res.DifferenceBefore*.15) 'Shading tilt discrepancy decreases substantially'
+   $sample=$t[[int](.33*256),[int](.25*256)]
+   Check ($sample.R -ge 125 -and $sample.R -le 130 -and $sample.G -gt 149) 'Surface direction is corrected in destination tangent space'
+   Check ($sample.B -eq 189 -and $sample.A -eq 37 -and $t[2,2] -eq $oldPixel) 'Skin influence, alpha, and distant pixels unchanged'
+   Reject {[JTweaks.Seam.SeamSurface]::Apply($t,$r,$ring,$true,2,.03,$token)} 'Reject invalid shading strength'
+ }finally{$t.Dispose();$r.Dispose()}
+ $ring.Points[0].FaceBasis=[JTweaks.Seam.SeamModels]::MakeFrame([Numerics.Vector3]::UnitX,$y,1)
+ Check (![JTweaks.Seam.SeamSurface]::Available($ring)) 'Refuse strongly mismatched neck mesh normals'
+ $ring.Points[0].FaceBasis=$frameA
+ $hidden=[JamsOverlayTool.Rgba32]::new(129,113,255,0)
+ $png=[JamsOverlayTool.PngPixels]::new(8,8,$hidden);$path=Join-Path $dir 'packed-normal.png'
+ try{$stream=[IO.File]::Create($path);try{$png.Save($stream)}finally{$stream.Dispose()};$loaded=[JamsOverlayTool.OverlayEngine]::LoadPng($path);try{Check ($loaded[2,2] -eq $hidden) 'Packed normal RG and skin influence survive PNG roundtrip at alpha zero'}finally{$loaded.Dispose()}}finally{$png.Dispose()}
  $localMat=Join-Path $dir 'generated.mtrl';[IO.File]::WriteAllBytes($localMat,$edited)
  $materialFiles=[Collections.Generic.Dictionary[string,string]]::new();$materialFiles.Add('chara/human/c0201/obj/body/b0001/material/v0001/mt_c0201b0001_bibo.mtrl',$localMat)
  $matPmp=Join-Path $dir 'material.pmp';[JTweaks.Seam.SeamBlend]::Export($materialFiles,$matPmp)
