@@ -1,5 +1,5 @@
 # Synthetic bilateral diffuse matching; no game, local mods, or user assets.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.51'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.52'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))

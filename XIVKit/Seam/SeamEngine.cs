@@ -325,19 +325,20 @@ public static class SeamBlend
 
     public static void Export(IReadOnlyDictionary<string,string> files,string output)
     {
-        if(files.Count is <1 or >8||!Path.IsPathFullyQualified(output)||output.StartsWith(@"\\")||
+        if(files.Count is <1 or >16||!Path.IsPathFullyQualified(output)||output.StartsWith(@"\\")||
            !output.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase)||File.Exists(output)||new DriveInfo(Path.GetPathRoot(output)!).DriveType==DriveType.Network)throw new IOException("Choose a new local PMP filename.");
         string tmp=Path.Combine(Path.GetDirectoryName(output)!,Guid.NewGuid().ToString("N")+".tmp");
         try{
             using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))
             using(var zip=new ZipArchive(fs,ZipArchiveMode.Create))
             {
-                var redirects=new Dictionary<string,string>();int i=0;
+                var redirects=new Dictionary<string,string>();var entries=new Dictionary<string,string>(StringComparer.Ordinal);int i=0;
                 foreach(var (target,source) in files)
                 {
                     bool material=SeamModels.SafeGamePath(target,".mtrl")&&(target.Contains("/obj/face/")||target.Contains("/obj/body/"));
-                    bool model=SeamModels.IsFaceModel(target);if(!material&&!model&&!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin resource path.");
-                    string entry=material?$"materials/seam-{i++}.mtrl":model?$"models/seam-{i++}.mdl":$"textures/seam-{i++}.tex";redirects.Add(target,entry);
+                    bool model=SeamModels.IsFaceModel(target)||SeamGeometry.IsConnector(target);if(!material&&!model&&!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin resource path.");
+                    if(entries.TryGetValue(source,out var existing)){redirects.Add(target,existing);continue;}
+                    string entry=material?$"materials/seam-{i++}.mtrl":model?$"models/seam-{i++}.mdl":$"textures/seam-{i++}.tex";redirects.Add(target,entry);entries.Add(source,entry);
                     using var input=File.OpenRead(source);
                     if(material)
                     {
@@ -350,7 +351,7 @@ public static class SeamBlend
                     {
                         if(input.Length<68||input.Length>64*1024*1024)throw new InvalidDataException("Invalid face model output.");
                         var bytes=new byte[(int)input.Length];input.ReadExactly(bytes);
-                        if(SeamNeckConnection.Count(bytes)<=0||SeamModels.Read(bytes).Length==0)
+                        if(SeamModels.Read(bytes).Length==0||SeamGeometry.IsConnector(target)&&!SeamGeometry.VerifyConnector(bytes))
                             throw new InvalidDataException("Invalid repaired face model.");
                         input.Position=0;
                     }

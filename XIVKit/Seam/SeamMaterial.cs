@@ -211,6 +211,33 @@ public static class SeamMaterial
         var lighting=TryReadLighting(b,t,out bool ordinary);
         return new(color,normal,mask,sig){Pores=tile is not null&&Valid(tile)?tile:null,IsStandardBody=t.IsBody,IsStandardFace=!t.IsBody,IsOrdinarySkinLighting=ordinary,Lighting=lighting};
     }
+    public record AliasResult(byte[] Bytes,int Count);
+    // A material can point at a texture shared by several face models (or even
+    // races). Redirect only unique generated aliases in the selected material,
+    // rather than changing the effective shared path for the entire collection.
+    public static AliasResult AliasCorrectedFaceMaps(byte[] original,string material,IEnumerable<string> loaded,Dictionary<string,string> files,IEnumerable<string?> targets)
+    {
+        var parsed=Parse(original)??throw new InvalidDataException("Invalid face skin material.");
+        if(!parsed.IsStandardFace)throw new InvalidDataException("Texture aliases require a face skin material.");
+        var copy=(byte[])original.Clone();var loadedSet=loaded.ToHashSet(StringComparer.Ordinal);var mapTargets=targets.OfType<string>().ToHashSet(StringComparer.Ordinal);var pending=new List<(string Original,string Alias,string Dx,string File)>();
+        foreach(var map in new[]{parsed.Color,parsed.Normal,parsed.Mask}.OfType<Map>())
+        {
+            var actual=LoadedPath(map,loadedSet);if(actual is null||!mapTargets.Contains(actual)||!files.TryGetValue(actual,out var generated))continue;
+            string previous=map.Path;const string prefix="chara/xk_";int stemLength=previous.Length-prefix.Length-4;
+            if(stemLength<8||!SafeAlias(previous))throw new InvalidDataException("A face texture cannot be isolated safely.");
+            string id=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material+"|"+previous+"|"+Guid.NewGuid().ToString("N")))).ToLowerInvariant();
+            string stem=(id+id+id+id)[..stemLength];string alias=prefix+stem+".tex",dx="chara/--"+alias[6..];
+            if(!SeamModels.SafeGamePath(alias,".tex")||!SeamModels.SafeGamePath(dx,".tex")||loadedSet.Contains(alias)||loadedSet.Contains(dx)||files.ContainsKey(alias)||files.ContainsKey(dx)||pending.Any(x=>x.Alias==alias||x.Dx==dx))throw new InvalidDataException("Face texture alias collision.");
+            var raw=Encoding.UTF8.GetBytes(previous);var replacement=Encoding.UTF8.GetBytes(alias);int o=copy.AsSpan().IndexOf(raw);
+            if(raw.Length!=replacement.Length||o<0||o+raw.Length>=copy.Length||copy[o+raw.Length]!=0||copy.AsSpan(o+raw.Length).IndexOf(raw)>=0)throw new InvalidDataException("Face texture name is ambiguous.");
+            replacement.CopyTo(copy,o);pending.Add((actual,alias,dx,generated));
+        }
+        if(mapTargets.Any(x=>files.ContainsKey(x)&&!pending.Any(y=>y.Original==x)))throw new InvalidDataException("A corrected face texture was not isolated.");
+        if(Parse(copy) is not { IsStandardFace:true })throw new InvalidDataException("Aliased face material did not validate.");
+        foreach(var (actual,alias,dx,generated) in pending){files.Remove(actual);files.Add(alias,generated);files.Add(dx,generated);}return new(copy,pending.Count);
+        static bool SafeAlias(string s)=>SeamModels.SafeGamePath(s,".tex")&&s.LastIndexOf('/')>=0&&s.Length<=230;
+    }
+
     public static byte[] PatchTile(byte[] b,Tile desired)
     {
         if(!Valid(desired))throw new InvalidDataException("Invalid tile detail settings.");

@@ -1,12 +1,11 @@
 # Synthetic materials only. No installed mod, game, or user data is accessed.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.51'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.52'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
 $script:checks=0
 function Check([bool]$ok,[string]$what){if(!$ok){throw "FAILED $what"};$script:checks++;"PASS $what"}
 function Reject([scriptblock]$action,[string]$what){try{&$action|Out-Null;$ok=$false}catch{$ok=$true};Check $ok $what}
-function Material([string]$mode='Body',[float]$red=1.4,[float]$green=1.3,[float]$blue=1.2,[float]$normal=1,[float]$shaderId=1,[bool]$includeShader=$true) {
- $names=@('chara/test/base.tex','chara/test/norm.tex','chara/test/mask.tex')
+function Material([string]$mode='Body',[float]$red=1.4,[float]$green=1.3,[float]$blue=1.2,[float]$normal=1,[float]$shaderId=1,[bool]$includeShader=$true,[string[]]$names=@('chara/test/base.tex','chara/test/norm.tex','chara/test/mask.tex')) {
  $str=[Text.Encoding]::ASCII.GetBytes(($names -join [char]0)+[char]0+'skin.shpk'+[char]0)
  $table=16+4*$names.Count;$header=$table+$str.Length
  $keys=if($mode -eq 'Default'){0}else{1}
@@ -121,4 +120,13 @@ $partial=$m::MatchLighting($t,$rs)
 Check ($partial.ComparedFields -eq 2 -and $partial.Bytes.Length -eq $t.Length -and $null -eq $m::Parse($partial.Bytes).Lighting.SheenRate) 'Do not insert fields that are absent from target'
 $bad=AddSheen $t 2 .3 .2 1
 Reject { $m::MatchLighting($bad,$rs) } 'Out-of-range SSAO mask refuses patch'
+$paths=[string[]]@('chara/test/long_face_base.tex','chara/test/long_face_norm.tex','chara/test/long_face_mask.tex')
+$face=Material -mode Face -names $paths;$faceHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($face));$files=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal);$files.Add($paths[0],'synthetic-base.tex');$files.Add($paths[1],'synthetic-normal.tex')
+$alias=$m::AliasCorrectedFaceMaps($face,'chara/test/face.mtrl',$paths,$files,$paths);$ap=$m::Parse($alias.Bytes)
+Check ($alias.Count -eq 2 -and $files.Count -eq 4 -and !$files.ContainsKey($paths[0]) -and !$files.ContainsKey($paths[1])) 'Face-only aliases remove original shared texture redirects'
+Check ($files.ContainsKey($ap.Color.Path) -and $files.ContainsKey($ap.Normal.Path) -and $ap.Mask.Path -eq $paths[2]) 'Aliased material references corrected maps only'
+Check ($ap.Lighting -eq $m::Parse($face).Lighting -and $alias.Bytes.Length -eq $face.Length -and $faceHash -eq [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($face))) 'Alias preserves other material data and original source'
+$bad=Material -mode Face;$files=[Collections.Generic.Dictionary[string,string]]::new();$files.Add('chara/test/base.tex','synthetic.tex');$short=[string[]]@('chara/test/base.tex','chara/test/norm.tex','chara/test/mask.tex')
+Reject {$m::AliasCorrectedFaceMaps($bad,'chara/test/face.mtrl',$short,$files,$short)} 'Reject alias when name is too short'
+Check ($files.Count -eq 1 -and $files.ContainsKey($short[0])) 'Rejected alias leaves redirects untouched'
 "Seam material diagnostics: $checks checks passed."

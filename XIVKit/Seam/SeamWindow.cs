@@ -30,13 +30,14 @@ internal sealed class SeamWindow : IDisposable
     readonly FileDialogManager dialogs=new();
     readonly string workspace;
     readonly CancellationTokenSource lifetime=new();
-    bool open,busy,disposed,editFace,matchColor=true,matchSkin=true,matchMask=true,softNormal,allowShared,matchPores,matchSurface,bilateralColor,matchSubsurface,matchLight,shaderUvPores,restoreConnection;
-    float strength=1,width=.025f,brightnessBias,roughnessBias;
+    bool open,busy,disposed,editFace=true,matchColor=true,matchSkin=true,matchMask=true,softNormal,allowShared,matchPores=true,matchSurface=true,bilateralColor,matchSubsurface=true,matchLight,shaderUvPores=true,restoreConnection=true,repairConnector=true,relaxPores=true;
+    float strength=1,width=.03f,brightnessBias,roughnessBias;
     Vector2 poreMultiplier=Vector2.One;
     ulong previewObject;long lastPreviewCheck;
     string status="Scan your character with the neck visible.";
     Guid? active;
     string? activeRender;
+    Dictionary<string,string>? previewFiles;
 
     Candidate[] candidates=[];
     int selected;
@@ -179,7 +180,7 @@ internal sealed class SeamWindow : IDisposable
         foreach(var f in meshes.Where(m=>m.Face))
         foreach(var b in meshes.Where(m=>!m.Face))
         {
-            Alive();if(f.Skin.Color==b.Skin.Color)continue;
+            Alive();if(f.Skin.Color==b.Skin.Color&&!SeamGeometry.IsConnector(b.Model))continue;
             var ring=SeamModels.FindRing(f.Mesh.Boundary,b.Mesh.Boundary);
             if(ring is null)
             {
@@ -199,8 +200,8 @@ internal sealed class SeamWindow : IDisposable
             }
             if(ring is not null)result.Add(new(f.Model,b.Model,f.Skin,b.Skin,ring,f.Connections));
         }
-        return result.GroupBy(x=>(x.Face.Material,x.Body.Material)).Select(g=>g.OrderByDescending(c=>c.Ring.Points.Length).First())
-            .OrderBy(x=>x.Ring.RaceAdjusted).ThenBy(x=>x.Ring.Gap).ThenByDescending(x=>x.Ring.Points.Length).ToArray();
+        return result.GroupBy(x=>(x.Face.Material,x.Body.Material)).Select(g=>g.OrderByDescending(c=>SeamGeometry.IsConnector(c.BodyModel)&&!c.Ring.RaceAdjusted).ThenByDescending(c=>c.Ring.Points.Length).First())
+            .OrderByDescending(x=>SeamGeometry.IsConnector(x.BodyModel)&&!x.Ring.RaceAdjusted).ThenBy(x=>x.Ring.RaceAdjusted).ThenBy(x=>x.Ring.Gap).ThenByDescending(x=>x.Ring.Points.Length).ToArray();
     }
     IEnumerable<string> Required(Candidate c)=>new[]{c.FaceModel,c.BodyModel,c.Face.Material,c.Body.Material,c.Face.Color,c.Body.Color,
         c.Face.Normal,c.Body.Normal,c.Face.Mask,c.Body.Mask}.OfType<string>().Distinct();
@@ -209,7 +210,7 @@ internal sealed class SeamWindow : IDisposable
         if(active is not Guid id)return;
         int ec=remove.InvokeFunc(Tag,id,Priority);
         if(ec is not (0 or 1 or 2 or 3))throw new InvalidOperationException("Penumbra couldn't remove the preview. Try Clear again.");
-        active=null;
+        active=null;previewFiles=null;
         try{if(objects.LocalPlayer is { } p)redraw.InvokeAction(p.ObjectIndex,0);}
         finally { if(activeRender is { } dir){activeRender=null;Retire(dir);} }
 
@@ -246,8 +247,8 @@ internal sealed class SeamWindow : IDisposable
             await framework.RunOnFrameworkThread(()=>
             {
                 Alive();scanned=snap;candidates=found;selected=0;
-                status=found.Length==0?"No compatible neck ring found. This prototype won't guess a UV layout. Try a bare neck and compatible head/body.":
-                    $"Found {found.Length} compatible neck pair(s).";
+                status=found.Length==0?"No compatible neck ring found. Show the neck and scan again.":
+                    $"Ready to preview. {found.Length} compatible neck pair(s) detected.";
             });
         });
     }
@@ -268,6 +269,8 @@ internal sealed class SeamWindow : IDisposable
         bool connection=mode==PoreMode.ConnectionOnly||texture&&restoreConnection&&candidate.FaceConnections==0;bool ordinary=candidate.Face.IsOrdinarySkinLighting&&candidate.Body.IsOrdinarySkinLighting;bool lighting=mode==PoreMode.MaterialLightingOnly||texture&&matchLight&&ordinary&&candidate.Face.Lighting is not null&&candidate.Body.Lighting is not null;bool color=mode==PoreMode.BilateralOnly||texture&&matchColor,bothColor=mode==PoreMode.BilateralOnly||texture&&matchColor&&bilateralColor,skin=texture&&matchSkin,mask=texture&&matchMask,subsurface=texture&&matchSubsurface&&ordinary,surface=mode==PoreMode.SurfaceOnly||texture&&matchSurface&&SeamSurface.Available(candidate.Ring),detail=texture&&softNormal&&!surface;
         bool pores=mode is PoreMode.MatchOnly or PoreMode.DisableBoth or PoreMode.CombinedWithoutPores||mode==PoreMode.Normal&&matchPores&&candidate.Face.Pores is not null&&candidate.Body.Pores is not null;
         var multiplier=poreMultiplier;var poreRing=SeamModels.PoreRing(candidate.Ring,shaderUvPores);
+        bool correctConnector=texture&&repairConnector&&SeamGeometry.IsConnector(candidate.BodyModel)&&!candidate.Ring.RaceAdjusted;
+        bool relax=mode==PoreMode.Normal&&relaxPores&&face&&pores&&shaderUvPores&&SeamModels.HasFaceTileUv(candidate.Ring);
         float amount=mode is PoreMode.BodyTileOnly or PoreMode.MatteOnly?1:strength,range=width,brightness=brightnessBias,roughness=roughnessBias;
         Run(async()=>
         {
@@ -290,6 +293,7 @@ internal sealed class SeamWindow : IDisposable
             bool keep=false;
             try {
             var files=new Dictionary<string,string>(StringComparer.Ordinal);float before=0,after=0,surfaceBefore=0,surfaceAfter=0;int serial=0,lightChanges=0,lightCompared=0,colorSides=0;
+            SeamMaterial.Tile? matchedFaceTile=null;bool connectionRestored=false;var geometryNotes=new List<string>();
             var src=face?candidate.Body:candidate.Face;var dst=face?candidate.Face:candidate.Body;
             async Task Edit(string target,string reference,SeamBlend.Channels channel,bool side,bool flatten=false,bool shade=false,bool skipChannel=false,bool blendBoth=false,bool sss=false)
             {
@@ -336,7 +340,8 @@ internal sealed class SeamWindow : IDisposable
                 await Edit(fm,bm,SeamBlend.Channels.MatteDiagnostic,true);
                 await Edit(bm,fm,SeamBlend.Channels.MatteDiagnostic,false);
             }
-            if(pores||lighting)
+            bool aliasFace=new[]{candidate.Face.Color,candidate.Face.Normal,candidate.Face.Mask}.OfType<string>().Any(files.ContainsKey);
+            if(pores||lighting||aliasFace)
             {
                 async Task<byte[]> ReadOriginalMaterial(Skin material)
                 {
@@ -375,18 +380,28 @@ internal sealed class SeamWindow : IDisposable
                     else
                     {
                         var matched=SeamMaterial.MatchPores(face?fp:bp,face?bp:fp,poreRing,face,multiplier);
-                        if(face)fOut=SeamMaterial.PatchTile(fOut,matched.Settings);
+                        if(face){fOut=SeamMaterial.PatchTile(fOut,matched.Settings);matchedFaceTile=matched.Settings;}
                         else bOut=SeamMaterial.PatchTile(bOut,matched.Settings);
                     }
+                }
+                if(aliasFace)
+                {
+                    try{
+                        var aliases=SeamMaterial.AliasCorrectedFaceMaps(fOut,candidate.Face.Material,snap.Files.Keys,files,new[]{candidate.Face.Color,candidate.Face.Normal,candidate.Face.Mask});
+                        fOut=aliases.Bytes;
+                        if(aliases.Count>0)geometryNotes.Add("Face texture corrections isolated to the selected material.");
+                    }catch(InvalidDataException){foreach(var path in new[]{candidate.Face.Color,candidate.Face.Normal,candidate.Face.Mask}.OfType<string>())files.Remove(path);geometryNotes.Add("Face texture corrections skipped (shared paths could not be isolated).");}
                 }
                 await AddMaterial(candidate.Face,f,fOut);
                 await AddMaterial(candidate.Body,b,bOut);
             }
-            if(connection)
+            if(connection||relax||correctConnector)
             {
-                if(candidate.FaceConnections!=0)throw new InvalidOperationException("The selected face does not have a verified missing neck connection.");
-                var source=await Read(snap,candidate.FaceModel,64*1024*1024);
-                if(SeamNeckConnection.Count(source)!=0)throw new InvalidOperationException("Active face model changed. Scan again.");
+                var originalFace=await Read(snap,candidate.FaceModel,64*1024*1024);byte[] faceOutput=originalFace;
+                if(connection)
+                {
+                    try{
+                        if(candidate.FaceConnections!=0||SeamNeckConnection.Count(originalFace)!=0)throw new InvalidDataException("Face connection state changed.");
                 var vanilla=await framework.RunOnFrameworkThread(()=>data.GetFile(candidate.FaceModel)?.Data);
                 // The two clans may use separate face paths. Only attempt the same-race
                 // base face if the exact vanilla variant does not have connector data.
@@ -401,11 +416,31 @@ internal sealed class SeamWindow : IDisposable
                     vanilla=await framework.RunOnFrameworkThread(()=>data.GetFile($"chara/human/{race}/obj/face/f{baseFace}/model/{race}f{baseFace}_fac.mdl")?.Data);
                 }
                 if(vanilla is null)throw new InvalidOperationException("No compatible vanilla face reference found.");
-                var corrected=await Task.Run(()=>SeamNeckConnection.Restore(source,vanilla),lifetime.Token);
-                if(SeamNeckConnection.Count(corrected)<=0)throw new InvalidDataException("Neck connection restoration did not validate.");
-                var model=Path.Combine(folder,$"fixed-face-{serial++}.mdl");
-                await File.WriteAllBytesAsync(model,corrected,lifetime.Token);
-                files.Add(candidate.FaceModel,model);
+                faceOutput=await Task.Run(()=>SeamNeckConnection.Restore(faceOutput,vanilla),lifetime.Token);
+                if(SeamNeckConnection.Count(faceOutput)<=0)throw new InvalidDataException("Neck connection restoration did not validate.");
+                        connectionRestored=true;
+                    }catch(InvalidDataException){if(mode==PoreMode.ConnectionOnly)throw;geometryNotes.Add("Face connection restoration skipped (incompatible reference).");}
+                    catch(InvalidOperationException){if(mode==PoreMode.ConnectionOnly)throw;geometryNotes.Add("Face connection restoration skipped (no verified reference).");}
+                }
+                if(correctConnector)
+                {
+                    try{
+                        var source=await Read(snap,candidate.BodyModel,64*1024*1024);
+                        var result=await Task.Run(()=>SeamGeometry.RepairConnector(faceOutput,source,candidate.Ring),lifetime.Token);
+                        if(!source.AsSpan().SequenceEqual(result.Bytes)){string model=Path.Combine(folder,$"fixed-connector-{serial++}.mdl");await File.WriteAllBytesAsync(model,result.Bytes,lifetime.Token);files.Add(candidate.BodyModel,model);geometryNotes.Add($"Connector aligned ({1000*result.GapBefore:F2} mm).");}
+                    }catch(InvalidDataException){geometryNotes.Add("Connector alignment skipped (unsupported topology or weights).");}
+                }
+                if(relax&&matchedFaceTile is { } ft&&candidate.Body.Pores is { } bt)
+                {
+                    try{
+                        var result=await Task.Run(()=>SeamGeometry.RelaxPores(faceOutput,candidate.Ring,ft.Scale,bt.Scale),lifetime.Token);
+                        faceOutput=result.Bytes;geometryNotes.Add($"Pore stretching reduced ({result.StretchBefore:F1} → {result.StretchAfter:F1}).");
+                    }catch(InvalidDataException){geometryNotes.Add("Pore relaxation skipped (no verified improvement).");}
+                }
+                if(!originalFace.AsSpan().SequenceEqual(faceOutput))
+                {
+                    string model=Path.Combine(folder,$"fixed-face-{serial++}.mdl");await File.WriteAllBytesAsync(model,faceOutput,lifetime.Token);files.Add(candidate.FaceModel,model);
+                }
             }
             if(files.Count==0)throw new InvalidOperationException(lighting?$"Verified material lighting: {lightCompared} comparable field(s), {lightChanges} changed. No correction was needed or available.":"Selected settings already match or no correction was available.");
             await framework.RunOnFrameworkThread(()=>
@@ -416,7 +451,7 @@ internal sealed class SeamWindow : IDisposable
                 {
                     int ec=add.InvokeFunc(Tag,now.Collection,files,string.Empty,Priority);
                     if(ec!=0)throw new InvalidOperationException("Penumbra declined the preview: "+ec);
-                    active=now.Collection;previewObject=now.ObjectId;activeRender=folder;keep=true;
+                    active=now.Collection;previewObject=now.ObjectId;activeRender=folder;previewFiles=mode==PoreMode.Normal?new(files,StringComparer.Ordinal):null;keep=true;
                     redraw.InvokeAction(now.Player,0);
                 }
             });
@@ -426,10 +461,21 @@ internal sealed class SeamWindow : IDisposable
                 await Task.Run(()=>SeamBlend.Export(files,export),lifetime.Token);
             }
             await framework.RunOnFrameworkThread(()=>status=(isPreview?"Preview applied. Clear to revert.":"Saved local PMP. Import above your skin mods.")+
-                $" {files.Count} resource(s)."+(mode is PoreMode.DisableBoth or PoreMode.CombinedWithoutPores?" Tile opacity set to zero on both sides.":"")+(color?$" {(bothColor?"Edge-to-midpoint colour mismatch":"Raw colour mismatch")} {before/Math.Max(1,colorSides):F1} -> {after/Math.Max(1,colorSides):F1}.":"")+(mode==PoreMode.BodyTileOnly?" Body neck tile mask faded toward zero; face untouched.":"")+(mode==PoreMode.MatteOnly?" Neck specular suppressed on both sides.":"")+(lighting?$" Material lighting: {lightChanges}/{lightCompared} verified fields changed.":"")+(connection?" Missing vanilla neck connections restored.":"")+(surface?$" Surface tilt mismatch {surfaceBefore:F1}° -> {surfaceAfter:F1}° (estimated).":""));
+                $" {files.Count} resource(s)."+(mode is PoreMode.DisableBoth or PoreMode.CombinedWithoutPores?" Tile opacity set to zero on both sides.":"")+(color?$" {(bothColor?"Edge-to-midpoint colour mismatch":"Raw colour mismatch")} {before/Math.Max(1,colorSides):F1} -> {after/Math.Max(1,colorSides):F1}.":"")+(mode==PoreMode.BodyTileOnly?" Body neck tile mask faded toward zero; face untouched.":"")+(mode==PoreMode.MatteOnly?" Neck specular suppressed on both sides.":"")+(lighting?$" Material lighting: {lightChanges}/{lightCompared} verified fields changed.":"")+(connectionRestored?" Missing vanilla neck connections restored.":"")+(geometryNotes.Count>0?" "+string.Join(" ",geometryNotes):"")+(surface?$" Surface tilt mismatch {surfaceBefore:F1}° -> {surfaceAfter:F1}° (estimated).":""));
             }finally{if(!keep)Retire(folder);}
         });
     }
+    void SavePreview(string path)
+    {
+        if(active is not Guid id||previewFiles is not { } shown)return;
+        var files=new Dictionary<string,string>(shown,StringComparer.Ordinal);
+        Run(async()=>{
+            await framework.RunOnFrameworkThread(()=>{Alive();var p=objects.LocalPlayer;if(p is null||(ulong)p.GameObjectId!=previewObject||active!=id||collection.InvokeFunc(p.ObjectIndex).EffectiveCollection.Id!=id)throw new InvalidOperationException("Preview changed. Scan again.");});
+            await Task.Run(()=>SeamBlend.Export(files,path),lifetime.Token);
+            await framework.RunOnFrameworkThread(()=>status="Saved the displayed preview as a local PMP.");
+        });
+    }
+    void ResetRecommended(){editFace=true;matchColor=matchSkin=matchMask=matchPores=matchSurface=matchSubsurface=shaderUvPores=restoreConnection=repairConnector=relaxPores=true;softNormal=bilateralColor=matchLight=false;strength=1;width=.03f;brightnessBias=roughnessBias=0;poreMultiplier=Vector2.One;}
     async void Run(Func<Task> action)
     {
         if(busy||disposed)return;busy=true;status="Working.";
@@ -452,7 +498,7 @@ internal sealed class SeamWindow : IDisposable
             }catch{status="Could not verify the preview collection. Clear the preview before switching character.";}
         }
         bool show=true;ImGui.SetNextWindowSize(new Vector2(560,430),ImGuiCond.FirstUseEver);
-        if(ImGui.Begin("Seam Fix (testing)##XIVKitSeam",ref show))
+        if(ImGui.Begin("Seam Fix##XIVKitSeam",ref show))
         {
             ImGui.BeginDisabled(busy);
             if(ImGui.Button("Scan neck"))StartScan();
@@ -464,6 +510,15 @@ internal sealed class SeamWindow : IDisposable
                     for(int i=0;i<candidates.Length;i++)if(ImGui.Selectable(Path.GetFileName(candidates[i].Face.Material)+" / "+Path.GetFileName(candidates[i].Body.Material)+$"##{i}",i==selected))selected=i;
                     ImGui.EndCombo();
                 }
+                ImGui.TextWrapped(SeamGeometry.IsConnector(c.BodyModel)?"Neck connector detected.":"Face and body detected.");
+                ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
+                if(ImGui.Button("Preview on character"))Render(true);
+                ImGui.SameLine();ImGui.BeginDisabled(active is null||previewFiles is null);
+                if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed seam preview",".pmp","Neck Seam Fix",".pmp",(ok,p)=>{if(ok)SavePreview(p);});
+                ImGui.EndDisabled();
+                if(ImGui.CollapsingHeader("Advanced options"))
+                {
+                if(ImGui.Button("Reset recommended settings"))ResetRecommended();
                 ImGui.TextWrapped(c.Ring.RaceAdjusted?$"Matched {c.Ring.Points.Length} neck points using shared-body race adjustment. Check preview carefully.":$"Matched {c.Ring.Points.Length} neck points; largest gap {1000*c.Ring.Gap:F1} mm.");
                 if(ImGui.CollapsingHeader("Active materials"))
                 {ImGui.TextWrapped("Face: "+Path.GetFileName(c.Face.Material));ImGui.TextWrapped("Body: "+Path.GetFileName(c.Body.Material));
@@ -471,6 +526,8 @@ internal sealed class SeamWindow : IDisposable
                 int direction=editFace?1:0;
                 if(ImGui.Combo("Match",ref direction,new[]{"Body to face","Face to body"},2))editFace=direction==1;
                 ImGui.Checkbox("Skin colour",ref matchColor);
+                ImGui.BeginDisabled(!SeamGeometry.IsConnector(c.BodyModel)||c.Ring.RaceAdjusted);ImGui.Checkbox("Align neck connector geometry",ref repairConnector);ImGui.EndDisabled();
+                ImGui.BeginDisabled(!matchPores||!shaderUvPores||!editFace);ImGui.Checkbox("Relax stretched face pores",ref relaxPores);ImGui.EndDisabled();
                 ImGui.BeginDisabled(!matchColor);
                 ImGui.Checkbox("Blend colour on both sides",ref bilateralColor);
                 ImGui.EndDisabled();
@@ -534,18 +591,13 @@ internal sealed class SeamWindow : IDisposable
                     ImGui.SliderFloat("Roughness bias",ref roughnessBias,-64,64,"%.0f");
                     if(ImGui.Button("Reset tuning")){strength=1;width=.025f;brightnessBias=roughnessBias=0;}
                 }
-                ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
-                ImGui.BeginDisabled(!(hasPores&&matchPores)&&!(hasLight&&matchLight)&&!(restoreConnection&&c.FaceConnections==0)&&(!matchColor&&!(hasNormal&&(matchSkin||softNormal||hasSurface&&matchSurface))&&!(hasMask&&(matchMask||ordinary&&matchSubsurface))||strength<=0));
-                if(ImGui.Button("Preview on character"))Render(true);
-                ImGui.SameLine();
-                if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save local seam correction",".pmp","Neck Seam Fix",".pmp",(ok,p)=>{if(ok)Render(false,p);});
-                ImGui.EndDisabled();
+                }
             }
             if(active is not null){if(ImGui.Button("Clear preview"))Run(async()=>{await framework.RunOnFrameworkThread(Clear);status="Original appearance restored.";});}
             ImGui.EndDisabled();
             ImGui.TextWrapped(status);
             ImGui.TextDisabled("Pause appearance sync before previewing.");
-            ImGui.TextWrapped("Testing: normal-map, tile and texture correction only; geometry and other shader differences may remain. Check the preview before exporting.");
+            ImGui.TextDisabled("Check the preview in motion; rescan after gear changes.");
             dialogs.Draw();
         }
         ImGui.End();if(!show)TryClose();
