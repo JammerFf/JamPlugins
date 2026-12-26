@@ -1,5 +1,5 @@
 # Offline tests use generated PNGs and a synthetic export payload. Never opens FFXIV.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.50'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.51'))
 $ErrorActionPreference='Stop'
 $root=$BuildPath
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))

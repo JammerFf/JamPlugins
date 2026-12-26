@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 namespace JTweaks.Seam;
 
 // Only standard skin.shpk sampler IDs. Face/body normal alpha has different meanings.
-// Material editing is narrowly limited to the three verified tile-detail constants.
+// Material editing is narrowly limited to verified tile and light-response constants.
 public static class SeamMaterial
 {
     public record Map(string Path,bool Dx11);
@@ -14,14 +14,31 @@ public static class SeamMaterial
     public record Maps(Map Color,Map? Normal,Map? Mask,string ParameterSignature)
     {
         public Tile? Pores { get; init; }
+        public bool IsStandardBody { get; init; }
+        public bool IsStandardFace { get; init; }
+        public bool IsOrdinarySkinLighting { get; init; }
+        public LightingSettings? Lighting { get; init; }
     }
     public record PoreMatch(Tile Settings,bool DensityMeasured);
+    public record LightingSettings(Vector3? DiffuseColor,float? NormalScale)
+    {
+        public float? SsaoMask { get; init; }
+        public float? SheenRate { get; init; }
+        public float? SheenTintRate { get; init; }
+        public float? SheenAperture { get; init; }
+        public bool Available=>DiffuseColor is not null||NormalScale is not null||SsaoMask is not null||
+            SheenRate is not null||SheenTintRate is not null||SheenAperture is not null;
+    }
+    public record LightingMatch(byte[] Bytes,int ChangedFields,int ComparedFields);
+    public const uint SkinType=0x380CAED0,FaceSkin=0xF5673524,BodySkin=0x2BDB45F1;
+    public const uint DiffuseColor=0x2C2A34DD,NormalScale=0xB5545FBB,ShaderId=0x59BDA0B1;
+    public const uint SsaoMask=0xB7FA33E2,SheenRate=0x800EE35F,SheenTintRate=0x1F264897,SheenAperture=0xF490F76E;
     public const uint TileIndex=0x4255F2F4,TileScale=0x2E60B071,TileAlpha=0x12C6AC9F;
     static int U16(byte[] b,int at)=>BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(at,2));
     static uint U32(byte[] b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(at,4));
     static float F32(byte[] b,int at)=>BitConverter.Int32BitsToSingle((int)U32(b,at));
     static void WriteFloat(byte[] b,int at,float value)=>BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(at,4),BitConverter.SingleToInt32Bits(value));
-    sealed record Table(int Values,int ValueSize,int Constants,int ConstantCount);
+    sealed record Table(int Values,int ValueSize,int Constants,int ConstantCount,bool IsBody);
     sealed record TileOffsets(int Index,int Scale,int Alpha);
 
     static Table? ReadTable(byte[] b,out Map? color,out Map? normal,out Map? mask)
@@ -43,11 +60,19 @@ public static class SeamMaterial
         int valueSize=U16(b,header),keys=U16(b,header+2),constants=U16(b,header+4),samplers=U16(b,header+6);
         int constantStart=checked(header+12+8*keys),start=checked(constantStart+8*constants),values=checked(start+12*samplers);
         if(samplers>64||constants>512||values+valueSize>b.Length)throw new InvalidDataException("Invalid skin sampler table.");
+        bool isBody=false,foundSkinType=false;
         for(int i=0;i<keys;i++)
         {
             int k=header+12+i*8;
             // Do not assume fur or emissive skin uses the same packed channels as ordinary skin.
-            if(U32(b,k)==0x380CAED0&&U32(b,k+4) is not (0xF5673524 or 0x2BDB45F1))return null;
+            if(U32(b,k)==SkinType)
+            {
+                if(foundSkinType)return null;
+                foundSkinType=true;
+                var type=U32(b,k+4);
+                if(type is not (FaceSkin or BodySkin))return null;
+                isBody=type==BodySkin;
+            }
         }
         Map? Find(uint sampler)
         {
@@ -58,7 +83,7 @@ public static class SeamMaterial
             return SeamModels.SafeGamePath(path,".tex")?new(path,(U16(b,18+4*index)&0x8000)!=0):null;
         }
         color=Find(0x115306BE);normal=Find(0x0C5EC1F1);mask=Find(0x8A4E82B6);
-        return color is null?null:new(values,valueSize,constantStart,constants);
+        return color is null?null:new(values,valueSize,constantStart,constants,isBody);
     }
 
     static TileOffsets? Locate(byte[] b,Table t)
@@ -82,6 +107,97 @@ public static class SeamMaterial
         int index=Find(TileIndex,4),scale=Find(TileScale,8),alpha=Find(TileAlpha,4);
         return index>=0&&scale>=0&&alpha>=0?new(index,scale,alpha):null;
     }
+    // These lighting parameters exist on both normal skin.shpk variants.
+    // They were identified by their stable IDs and checked in standard game and
+    // modded skin material tables. Unknown constants, mip bias, shader keys, alpha
+    // thresholds, textures and tile properties are never copied. The entire
+    // material can be affected, so this is optional and previewable.
+    sealed record LightingOffsets(int Diffuse,int Normal,int Ssao,int Sheen,int SheenTint,int SheenAngle);
+    static LightingOffsets LocateLighting(byte[] b,Table t)
+    {
+        var ranges=new List<(uint Id,int Offset,int Size)>();
+        for(int i=0;i<t.ConstantCount;i++)
+        {
+            int p=t.Constants+8*i,offset=U16(b,p+4),size=U16(b,p+6);
+            if(offset%4!=0||size<=0||size%4!=0||offset+size>t.ValueSize)
+                throw new InvalidDataException("Malformed skin material constant.");
+            ranges.Add((U32(b,p),offset,size));
+        }
+        int Find(uint id,int size)
+        {
+            var entries=ranges.Where(r=>r.Id==id).ToArray();
+            if(entries.Length==0)return -1;
+            if(entries.Length!=1||entries[0].Size!=size)
+                throw new InvalidDataException("Ambiguous skin lighting constant.");
+            var e=entries[0];
+            if(ranges.Any(r=>r.Id!=id&&r.Offset<e.Offset+e.Size&&e.Offset<r.Offset+r.Size))
+                throw new InvalidDataException("Overlapping skin material constants.");
+            return t.Values+e.Offset;
+        }
+        var shader=Find(ShaderId,4);
+        // Special material shader IDs (e.g. metallic skin) can reinterpret
+        // lighting data; do not make standard-skin assumptions about them.
+        if(shader<0||F32(b,shader)!=1)
+            throw new InvalidDataException("Standard skin shader ID 1 was not explicitly verified.");
+        return new(Find(DiffuseColor,12),Find(NormalScale,4),Find(SsaoMask,4),Find(SheenRate,4),Find(SheenTintRate,4),Find(SheenAperture,4));
+    }
+    static bool ValidLight(float v)=>float.IsFinite(v)&&v>=0&&v<=4;
+    static LightingSettings ReadLighting(byte[] b,LightingOffsets o)
+    {
+        Vector3? diffuse=o.Diffuse<0?null:new Vector3(F32(b,o.Diffuse),F32(b,o.Diffuse+4),F32(b,o.Diffuse+8));
+        float? normal=o.Normal<0?null:F32(b,o.Normal);
+        if(diffuse is Vector3 v&&(!ValidLight(v.X)||!ValidLight(v.Y)||!ValidLight(v.Z))||
+           normal is float n&&!ValidLight(n))
+            throw new InvalidDataException("Unsupported skin lighting value.");
+        float? Scalar(int offset,float minimum,float maximum)
+        {
+            if(offset<0)return null;
+            float v=F32(b,offset);
+            if(!float.IsFinite(v)||v<minimum||v>maximum)throw new InvalidDataException("Unsupported skin shading value.");
+            return v;
+        }
+        return new(diffuse,normal){SsaoMask=Scalar(o.Ssao,0,1),SheenRate=Scalar(o.Sheen,0,4),
+            SheenTintRate=Scalar(o.SheenTint,0,1),SheenAperture=Scalar(o.SheenAngle,.001f,4)};
+    }
+    static LightingSettings? TryReadLighting(byte[] b,Table t,out bool ordinary)
+    {
+        try
+        {
+            var values=ReadLighting(b,LocateLighting(b,t));ordinary=true;
+            return values.Available?values:null;
+        }
+        catch(InvalidDataException){ordinary=false;return null;}
+    }
+
+    public static LightingMatch MatchLighting(byte[] target,byte[] reference)
+    {
+        var t=ReadTable(target,out _,out _,out _);var r=ReadTable(reference,out _,out _,out _);
+        if(t is null||r is null)throw new InvalidDataException("Compatible standard skin materials are required.");
+        var to=LocateLighting(target,t);var from=LocateLighting(reference,r);
+        var a=ReadLighting(target,to);var b=ReadLighting(reference,from);
+        var result=(byte[])target.Clone();
+        int changed=0,compared=0;
+        if(a.DiffuseColor is Vector3 av&&b.DiffuseColor is Vector3 bv)
+        {
+            compared++;
+            if(av!=bv)
+            {
+                WriteFloat(result,to.Diffuse,bv.X);WriteFloat(result,to.Diffuse+4,bv.Y);WriteFloat(result,to.Diffuse+8,bv.Z);changed++;
+            }
+        }
+        void CopyScalar(float? original,float? desired,int offset)
+        {
+            if(original is not float av||desired is not float bv)return;
+            compared++;
+            if(av!=bv){WriteFloat(result,offset,bv);changed++;}
+        }
+        CopyScalar(a.NormalScale,b.NormalScale,to.Normal);
+        CopyScalar(a.SsaoMask,b.SsaoMask,to.Ssao);
+        CopyScalar(a.SheenRate,b.SheenRate,to.Sheen);
+        CopyScalar(a.SheenTintRate,b.SheenTintRate,to.SheenTint);
+        CopyScalar(a.SheenAperture,b.SheenAperture,to.SheenAngle);
+        return new(result,changed,compared);
+    }
     static bool Valid(Tile t)=>float.IsFinite(t.Index)&&t.Index>=0&&t.Index<=63&&t.Index==MathF.Truncate(t.Index)&&
         float.IsFinite(t.Scale.X)&&float.IsFinite(t.Scale.Y)&&t.Scale.X>=0&&t.Scale.Y>=0&&t.Scale.X<=4096&&t.Scale.Y<=4096&&
         float.IsFinite(t.Alpha)&&t.Alpha>=0&&t.Alpha<=16;
@@ -92,7 +208,8 @@ public static class SeamMaterial
         var t=ReadTable(b,out var color,out var normal,out var mask);if(t is null||color is null)return null;
         var sig=Convert.ToHexString(SHA256.HashData(b.AsSpan(t.Values,t.ValueSize)));
         var offsets=Locate(b,t);var tile=offsets is null?null:ReadTile(b,offsets);
-        return new(color,normal,mask,sig){Pores=tile is not null&&Valid(tile)?tile:null};
+        var lighting=TryReadLighting(b,t,out bool ordinary);
+        return new(color,normal,mask,sig){Pores=tile is not null&&Valid(tile)?tile:null,IsStandardBody=t.IsBody,IsStandardFace=!t.IsBody,IsOrdinarySkinLighting=ordinary,Lighting=lighting};
     }
     public static byte[] PatchTile(byte[] b,Tile desired)
     {

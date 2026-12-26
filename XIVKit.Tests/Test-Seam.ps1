@@ -1,6 +1,6 @@
 # Tests on generated pixel maps, synthetic material and synthetic geometry.
 # No running game, player configuration, or original mod modifications.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.50'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.51'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'System.Drawing.Common.dll'))
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
@@ -157,6 +157,10 @@ try {
  Check ($auto.DensityMeasured -and $auto.Settings.Scale.X -eq 100 -and $auto.Settings.Scale.Y -eq 100 -and $auto.Settings.Alpha -eq 1) 'Automatic body density uses UV ratio rather than copying raw scale'
  $auto=[JTweaks.Seam.SeamMaterial]::MatchPores($ft,$bt,$ring,$true,[Numerics.Vector2]::new(2,.5))
  Check ($auto.DensityMeasured -and [Math]::Abs($auto.Settings.Scale.X-80) -lt .001 -and [Math]::Abs($auto.Settings.Scale.Y-20) -lt .001) 'Automatic face density supports independent tuning'
+ foreach($point in $ring.Points){$point.FaceTileDensity=[Numerics.Vector2]::new(5,10)}
+ Check ([JTweaks.Seam.SeamModels]::HasFaceTileUv($ring)) 'Valid packed secondary face tile UV detected'
+ $tileRing=[JTweaks.Seam.SeamModels]::PoreRing($ring,$true)
+ Check ($tileRing.Points[0].FaceDensity -eq [Numerics.Vector2]::new(5,10) -and $tileRing.Points[0].Face -eq $ring.Points[0].Face -and $ring.Points[0].FaceDensity -eq [Numerics.Vector2]::new(10,20)) 'Secondary pore density is independent of texture mapping and preserves original ring'
  $fallback=[JTweaks.Seam.SeamMaterial]::MatchPores($ft,$bt,[JTweaks.Seam.SeamModels+Ring]::new([JTweaks.Seam.SeamModels+Match[]]@(),0,$false),$true,[Numerics.Vector2]::One)
  Check (!$fallback.DensityMeasured -and $fallback.Settings.Scale -eq $ft.Scale) 'Unavailable geometry keeps target scale instead of guessing'
  # Tangent-aware normal map matching: a 90-degree UV rotation must rotate the
@@ -187,6 +191,28 @@ try {
  $ring.Points[0].FaceBasis=[JTweaks.Seam.SeamModels]::MakeFrame([Numerics.Vector3]::UnitX,$y,1)
  Check (![JTweaks.Seam.SeamSurface]::Available($ring)) 'Refuse strongly mismatched neck mesh normals'
  $ring.Points[0].FaceBasis=$frameA
+ $r=[JamsOverlayTool.PngPixels]::new(128,128,[JamsOverlayTool.Rgba32]::new(12,34,170,7))
+ $t=[JamsOverlayTool.PngPixels]::new(256,256,[JamsOverlayTool.Rgba32]::new(127,121,255,255))
+ try{
+  $res=[JTweaks.Seam.SeamBlend]::Apply($t,$r,$ring,$false,$channels::BodyTileMask,1,.03,$token)
+  $sample=$t[[int](.73*256),[int](.65*256)]
+  Check ($sample.A -lt 7 -and $sample.R -eq 127 -and $sample.G -eq 121 -and $sample.B -eq 255) 'Body tile diagnostic fades alpha to zero without changing RGB'
+  Check ($t[2,2].A -eq 255 -and $r[20,20].A -eq 7) 'Body tile diagnostic leaves distant pixels and face lip mask untouched'
+  Reject {[JTweaks.Seam.SeamBlend]::Apply($t,$r,$ring,$true,$channels::BodyTileMask,1,.03,$token)} 'Cannot apply body tile diagnostic to face'
+ }finally{$t.Dispose()}
+ $t=[JamsOverlayTool.PngPixels]::new(256,256,[JamsOverlayTool.Rgba32]::new(130,100,103,91))
+ try{
+  $res=[JTweaks.Seam.SeamBlend]::Apply($t,$r,$ring,$false,$channels::MatteDiagnostic,1,.03,$token)
+  $sample=$t[[int](.73*256),[int](.65*256)]
+  Check ($sample.R -lt 5 -and $sample.G -gt 250 -and $sample.B -eq 103 -and $sample.A -eq 91) 'Matte diagnostic disables specular and raises roughness; preserves SSS and alpha'
+  Check ($t[2,2].R -eq 130 -and $t[2,2].G -eq 100) 'Matte diagnostic localized'
+ }finally{$t.Dispose()}
+ $t=[JamsOverlayTool.PngPixels]::new(256,256,[JamsOverlayTool.Rgba32]::new(130,100,103,91))
+ try{
+  $res=[JTweaks.Seam.SeamBlend]::Apply($t,$r,$ring,$false,$channels::Subsurface,1,.03,$token)
+  $sample=$t[[int](.73*256),[int](.65*256)]
+  Check ($sample.R -eq 130 -and $sample.G -eq 100 -and $sample.B -gt 164 -and $sample.A -eq 91) 'Subsurface correction edits only blue mask channel'
+ }finally{$t.Dispose();$r.Dispose()}
  $hidden=[JamsOverlayTool.Rgba32]::new(129,113,255,0)
  $png=[JamsOverlayTool.PngPixels]::new(8,8,$hidden);$path=Join-Path $dir 'packed-normal.png'
  try{$stream=[IO.File]::Create($path);try{$png.Save($stream)}finally{$stream.Dispose()};$loaded=[JamsOverlayTool.OverlayEngine]::LoadPng($path);try{Check ($loaded[2,2] -eq $hidden) 'Packed normal RG and skin influence survive PNG roundtrip at alpha zero'}finally{$loaded.Dispose()}}finally{$png.Dispose()}

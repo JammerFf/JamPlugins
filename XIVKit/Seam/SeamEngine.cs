@@ -8,14 +8,14 @@ using JamsOverlayTool;
 
 namespace JTweaks.Seam;
 
-// Read only the bounded LOD0 position/UV/index and material-name fields. MDL v5/v6 layout
+// Read the bounded LOD0 position/UV/index, normal/tangent, and material-name fields. MDL v5/v6 layout
 // documented by Lumina and Penumbra.GameData; no native hooks or hard-coded race/UV tables.
 public static class SeamModels
 {
     public record Frame(Vector3 Normal,Vector3 Tangent,Vector3 Bitangent);
-    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv) { public Vector2 Density { get; init; } public Frame? Basis {get;init;} }
+    public record Vertex(Vector3 Position, Vector2 Uv, Vector2 InteriorUv) { public Vector2 Density { get; init; } public Frame? Basis {get;init;} public Vector2 SecondaryDensity {get;init;} }
     public record Mesh(string Material, Vertex[] Boundary, Vertex[][] Loops);
-    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample) { public Vector2 FaceDensity { get; init; } public Vector2 BodyDensity { get; init; } public Frame? FaceBasis {get;init;} public Frame? BodyBasis {get;init;} }
+    public record Match(Vector3 Position, Vector2 Face, Vector2 Body, Vector2 FaceSample, Vector2 BodySample) { public Vector2 FaceDensity { get; init; } public Vector2 BodyDensity { get; init; } public Frame? FaceBasis {get;init;} public Frame? BodyBasis {get;init;} public Vector2 FaceTileDensity {get;init;} }
     public record Ring(Match[] Points, float Gap, bool RaceAdjusted=false);
     static ushort U16(byte[] b,int at)=>BinaryPrimitives.ReadUInt16LittleEndian(b.AsSpan(at,2));
     static uint U32(byte[] b,int at)=>BinaryPrimitives.ReadUInt32LittleEndian(b.AsSpan(at,4));
@@ -76,8 +76,8 @@ public static class SeamModels
             int m=mesh+36*j,n=U16(b,m),ni=I32(b,m+4),mat=U16(b,m+8),start=I32(b,m+16);
             Check(mat<mats&&n>0&&ni is >0 and <=600000&&ni%3==0&&((long)start+ni)*2<=isize);
             if(!names[mat].EndsWith(".mtrl",StringComparison.Ordinal))continue;
-            int pos=-1,uv=-1,normal=-1,bitangent=-1;
-            for(int i=0;i<17;i++){int e=68+136*j+8*i;if(b[e]==255)break;if(b[e+4]!=0)continue;
+            int pos=-1,uv=-1,normal=-1,bitangent=-1,secondUv=-1;
+            for(int i=0;i<17;i++){int e=68+136*j+8*i;if(b[e]==255)break;if(b[e+3]==4&&b[e+4]==1)secondUv=e;if(b[e+4]!=0)continue;
                 if(b[e+3]==0)pos=e;if(b[e+3]==4)uv=e;if(b[e+3]==3)normal=e;if(b[e+3]==6)bitangent=e;}
             if(pos<0||uv<0)continue;
             Vector4 ReadAttr(int e,int i)
@@ -90,17 +90,17 @@ public static class SeamModels
                  3=>new(F(b,p),F(b,p+4),F(b,p+8),F(b,p+12)),8=>new Vector4(b[p],b[p+1],b[p+2],b[p+3])/255f,13=>new(H(b,p),H(b,p+2),0,0),
                  14=>new(H(b,p),H(b,p+2),H(b,p+4),H(b,p+6)),_=>default};
             }
-            var p3=new Vector3[n];var uvs=new Vector2[n];var frames=new Frame?[n];
+            var p3=new Vector3[n];var uvs=new Vector2[n];var frames=new Frame?[n];bool packedUv2=b[uv+2] is 3 or 14;var uv2=packedUv2||secondUv>=0&&b[secondUv+2] is 1 or 3 or 13 or 14?new Vector2[n]:null;
             bool supportsFrame=normal>=0&&bitangent>=0&&(b[normal+2] is 2 or 3 or 14)&&b[bitangent+2]==8;
             for(int i=0;i<n;i++){var p=ReadAttr(pos,i);var u=ReadAttr(uv,i);
-                p3[i]=new(p.X,p.Y,p.Z);uvs[i]=new(u.X,u.Y);
+                p3[i]=new(p.X,p.Y,p.Z);uvs[i]=new(u.X,u.Y);if(uv2 is not null){var second=packedUv2?new Vector4(u.Z,u.W,0,0):ReadAttr(secondUv,i);uv2[i]=new(second.X,second.Y);}
                 if(supportsFrame)
                 {
                     var q=ReadAttr(normal,i);var v=ReadAttr(bitangent,i)*2-Vector4.One;
                     frames[i]=MakeFrame(new(q.X,q.Y,q.Z),new(v.X,v.Y,v.Z),v.W);
                 }
                 Check(float.IsFinite(p.X)&&float.IsFinite(p.Y)&&float.IsFinite(p.Z)&&p3[i].LengthSquared()<100&&float.IsFinite(u.X)&&float.IsFinite(u.Y));}
-            var edges=new Dictionary<(int,int),int>();var inward=new Vector2[n];var uses=new int[n];var density=new Vector2[n];var densityWeight=new float[n];
+            var edges=new Dictionary<(int,int),int>();var inward=new Vector2[n];var uses=new int[n];var density=new Vector2[n];var densityWeight=new float[n];var density2=new Vector2[n];var densityWeight2=new float[n];
             for(int i=0;i<ni;i+=3)
             {
                 int a=U16(b,ibase+2*(start+i)),c=U16(b,ibase+2*(start+i+1)),d=U16(b,ibase+2*(start+i+2));
@@ -108,16 +108,16 @@ public static class SeamModels
                 void Edge(int x,int y){var key=x<y?(x,y):(y,x);edges[key]=edges.GetValueOrDefault(key)+1;}
                 Edge(a,c);Edge(c,d);Edge(d,a);
                 var center=(uvs[a]+uvs[c]+uvs[d])/3;
-                var metric=UvDensity(p3[a],p3[c],p3[d],uvs[a],uvs[c],uvs[d]);
+                var metric=UvDensity(p3[a],p3[c],p3[d],uvs[a],uvs[c],uvs[d]);var metric2=uv2 is null?Vector2.Zero:UvDensity(p3[a],p3[c],p3[d],uv2[a],uv2[c],uv2[d]);
                 float weight=Vector3.Cross(p3[c]-p3[a],p3[d]-p3[a]).Length();
                 foreach(int v in new[]{a,c,d})
                 {
                     inward[v]+=center;uses[v]++;
-                    if(metric!=Vector2.Zero&&float.IsFinite(weight)&&weight>0){density[v]+=metric*weight;densityWeight[v]+=weight;}
+                    if(metric!=Vector2.Zero&&float.IsFinite(weight)&&weight>0){density[v]+=metric*weight;densityWeight[v]+=weight;} if(metric2!=Vector2.Zero&&float.IsFinite(weight)&&weight>0){density2[v]+=metric2*weight;densityWeight2[v]+=weight;}
                 }
             }
             Vector2 Wrap(Vector2 a,Vector2 anchor)=>Vector2.Clamp(a-new Vector2(MathF.Floor(anchor.X),MathF.Floor(anchor.Y)),Vector2.Zero,Vector2.One);
-            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner)){Density=densityWeight[i]>0?density[i]/densityWeight[i]:Vector2.Zero,Basis=frames[i]};}
+            Vertex MakeVertex(int i){var inner=Vector2.Lerp(uvs[i],inward[i]/uses[i],.08f);return new Vertex(p3[i],Wrap(uvs[i],inner),Wrap(inner,inner)){Density=densityWeight[i]>0?density[i]/densityWeight[i]:Vector2.Zero,Basis=frames[i],SecondaryDensity=densityWeight2[i]>0?density2[i]/densityWeight2[i]:Vector2.Zero};}
             var boundary=edges.Where(e=>e.Value==1).SelectMany(e=>new[]{e.Key.Item1,e.Key.Item2}).Distinct()
                 .Where(i=>uses[i]>0&&MathF.Abs(uvs[i].X)<=2&&MathF.Abs(uvs[i].Y)<=2)
                 .Select(i=>MakeVertex(i)).ToArray();
@@ -180,7 +180,7 @@ public static class SeamModels
             for(int i=-1;i<=1;i++)for(int j=-1;j<=1;j++)for(int k=-1;k<=1;k++)
                 if(bins.TryGetValue((x+i,y+j,z+k),out var candidates))
                     foreach(var b in candidates){float d=Vector3.DistanceSquared(f.Position,b.Position);if(d<=dist){dist=d;best=b;}}
-            if(best is not null)points.Add((new Match(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv){FaceDensity=f.Density,BodyDensity=best.Density,FaceBasis=f.Basis,BodyBasis=best.Basis},MathF.Sqrt(dist)));
+            if(best is not null)points.Add((new Match(f.Position,f.Uv,best.Uv,f.InteriorUv,best.InteriorUv){FaceDensity=f.Density,BodyDensity=best.Density,FaceBasis=f.Basis,BodyBasis=best.Basis,FaceTileDensity=f.SecondaryDensity},MathF.Sqrt(dist)));
         }
         // Keep full circumference and both UV islands if duplicate vertices are present.
         if(points.Count<8||points.Count>2048)return null;
@@ -220,16 +220,22 @@ public static class SeamModels
         foreach(var f in anglesA)
         {
             var closest=anglesB.MinBy(v=>Dist(v.angle,f.angle));if(Dist(closest.angle,f.angle)>.80f)continue;
-            matches.Add(new Match(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample){FaceDensity=f.v.Density,BodyDensity=closest.v.BodyDensity,FaceBasis=f.v.Basis,BodyBasis=closest.v.BodyBasis});
+            matches.Add(new Match(f.v.Position,f.v.Uv,closest.v.Body,f.v.InteriorUv,closest.v.BodySample){FaceDensity=f.v.Density,BodyDensity=closest.v.BodyDensity,FaceBasis=f.v.Basis,BodyBasis=closest.v.BodyBasis,FaceTileDensity=f.v.SecondaryDensity});
         }
         foreach(var q in anglesB)
         {
             var closest=anglesA.MinBy(v=>Dist(v.angle,q.angle));if(Dist(closest.angle,q.angle)>.80f)continue;
-            matches.Add(new Match(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample){FaceDensity=closest.v.Density,BodyDensity=q.v.BodyDensity,FaceBasis=closest.v.Basis,BodyBasis=q.v.BodyBasis});
+            matches.Add(new Match(closest.v.Position,closest.v.Uv,q.v.Body,closest.v.InteriorUv,q.v.BodySample){FaceDensity=closest.v.Density,BodyDensity=q.v.BodyDensity,FaceBasis=closest.v.Basis,BodyBasis=q.v.BodyBasis,FaceTileDensity=closest.v.SecondaryDensity});
         }
         if(matches.Count<Math.Max(a.Length,reference.Points.Length)||matches.Count>2048)return null;
         return new(matches.Distinct().OrderBy(x=>MathF.Atan2(x.Position.Z-ac.Z,x.Position.X-ac.X)).ToArray(),reference.Gap,true);
     }
+    // Standard face skin detail uses the packed secondary UV pair; ordinary
+    // body skin uses the first. Keep texture correction UVs unchanged.
+    public static bool HasFaceTileUv(Ring ring)=>ring.Points.Count(p=>p.FaceTileDensity.X>0&&p.FaceTileDensity.Y>0&&
+        p.BodyDensity.X>0&&p.BodyDensity.Y>0)>=4;
+    public static Ring PoreRing(Ring ring,bool secondary)=>secondary&&HasFaceTileUv(ring)?
+        ring with{Points=ring.Points.Select(p=>p with{FaceDensity=p.FaceTileDensity}).ToArray()}:ring;
     public static bool SafeGamePath(string p,string extension)=>p.Length is >6 and <=240&&p.StartsWith("chara/")&&
         p.EndsWith(extension,StringComparison.Ordinal)&&!p.Contains("..")&&p.All(c=>char.IsAsciiLetterOrDigit(c)||c is '/' or '_' or '-' or '.');
     public static bool IsFaceModel(string p)=>SafeGamePath(p,".mdl")&&p.Contains("/obj/face/")&&p.Contains("/model/");
@@ -238,7 +244,7 @@ public static class SeamModels
 
 public static class SeamBlend
 {
-    public enum Channels { Color, SkinTint, Mask, NormalDetail }
+    public enum Channels { Color, SkinTint, Mask, NormalDetail, Subsurface, BodyTileMask, MatteDiagnostic }
     public record Result(float DifferenceBefore, float EstimatedAfter, int ChangedPixels);
     static byte Byte(float f)=>(byte)Math.Clamp((int)MathF.Round(f),0,255);
     static Vector4 V(Rgba32 p)=>new(p.R,p.G,p.B,p.A);
@@ -253,7 +259,7 @@ public static class SeamBlend
         Channels.Color=>new(v.X,v.Y,v.Z,0),
         Channels.Mask=>new(v.X,v.Y,0,0),
         Channels.SkinTint=>new(0,0,v.Z,0),
-        Channels.NormalDetail=>new(v.X,v.Y,0,0),
+        Channels.NormalDetail=>new(v.X,v.Y,0,0),Channels.Subsurface=>new(0,0,v.Z,0),Channels.BodyTileMask=>new(0,0,0,v.W),Channels.MatteDiagnostic=>new(v.X,v.Y,0,0),
         _=>throw new ArgumentOutOfRangeException(nameof(c))
     };
     static bool Valid(Vector2 uv)=>float.IsFinite(uv.X)&&float.IsFinite(uv.Y)&&uv.X>=0&&uv.X<=1&&uv.Y>=0&&uv.Y<=1;
@@ -265,10 +271,11 @@ public static class SeamBlend
     {
         if(ring.Points.Length is <8 or >2048||ring.Points.Any(p=>!Valid(p.Face)||!Valid(p.Body)||!Valid(p.FaceSample)||!Valid(p.BodySample))||!float.IsFinite(strength)||!float.IsFinite(width)||strength<0||strength>1||width<.005f||width>.06f||!float.IsFinite(bias)||MathF.Abs(bias)>64)
             throw new InvalidDataException("Invalid seam blend settings.");
+        if(channels==Channels.BodyTileMask&&editFace)throw new InvalidDataException("Never edit the face lip mask when testing body tile response.");
         Vector2 U(SeamModels.Match p)=>editFace?p.Face:p.Body;
         Vector2 S(SeamModels.Match p)=>editFace?p.FaceSample:p.BodySample;
         Vector2 R(SeamModels.Match p)=>editFace?p.BodySample:p.FaceSample;
-        var diffs=ring.Points.Select(p=>Select(Sample(reference,R(p))-Sample(target,S(p)),channels)).ToArray();
+        var diffs=ring.Points.Select(p=>Select((channels==Channels.BodyTileMask?Vector4.Zero:channels==Channels.MatteDiagnostic?new Vector4(0,255,0,0):Sample(reference,R(p)))-Sample(target,S(p)),channels)).ToArray();
         // Median offset retains high-frequency original detail and avoids copying a tattoo
         // or a single outlier. Normal XY is never copied between different tangent spaces.
         float Med(Func<Vector4,float> f){var a=diffs.Select(f).Order().ToArray();return a[a.Length/2];}
@@ -305,20 +312,20 @@ public static class SeamBlend
             {
                 float w=weights[y*target.Width+x]*strength;if(w<=0)continue;
                 var old=target[x,y];var adjust=channels==Channels.NormalDetail
-                    ?new Vector4(128-old.R,128-old.G,0,0):delta;
+                    ?new Vector4(128-old.R,128-old.G,0,0):channels==Channels.BodyTileMask?new Vector4(0,0,0,-old.A):channels==Channels.MatteDiagnostic?new Vector4(-old.R,255-old.G,0,0):delta;
                 var p=V(old)+w*adjust;
                 var next=new Rgba32(Byte(p.X),Byte(p.Y),Byte(p.Z),Byte(p.W));
                 if(next!=old){target[x,y]=next;changed++;}
             }
         }
         float before=diffs.Average(v=>v.Length());
-        float after=ring.Points.Average(p=>Select(Sample(reference,R(p))-Sample(target,S(p)),channels).Length());
+        float after=ring.Points.Average(p=>Select((channels==Channels.BodyTileMask?Vector4.Zero:channels==Channels.MatteDiagnostic?new Vector4(0,255,0,0):Sample(reference,R(p)))-Sample(target,S(p)),channels).Length());
         return new(before,after,changed);
     }
 
     public static void Export(IReadOnlyDictionary<string,string> files,string output)
     {
-        if(files.Count is <1 or >6||!Path.IsPathFullyQualified(output)||output.StartsWith(@"\\")||
+        if(files.Count is <1 or >8||!Path.IsPathFullyQualified(output)||output.StartsWith(@"\\")||
            !output.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase)||File.Exists(output)||new DriveInfo(Path.GetPathRoot(output)!).DriveType==DriveType.Network)throw new IOException("Choose a new local PMP filename.");
         string tmp=Path.Combine(Path.GetDirectoryName(output)!,Guid.NewGuid().ToString("N")+".tmp");
         try{
@@ -329,14 +336,22 @@ public static class SeamBlend
                 foreach(var (target,source) in files)
                 {
                     bool material=SeamModels.SafeGamePath(target,".mtrl")&&(target.Contains("/obj/face/")||target.Contains("/obj/body/"));
-                    if(!material&&!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin resource path.");
-                    string entry=material?$"materials/seam-{i++}.mtrl":$"textures/seam-{i++}.tex";redirects.Add(target,entry);
+                    bool model=SeamModels.IsFaceModel(target);if(!material&&!model&&!SeamModels.SafeGamePath(target,".tex"))throw new InvalidDataException("Invalid skin resource path.");
+                    string entry=material?$"materials/seam-{i++}.mtrl":model?$"models/seam-{i++}.mdl":$"textures/seam-{i++}.tex";redirects.Add(target,entry);
                     using var input=File.OpenRead(source);
                     if(material)
                     {
                         if(input.Length is <28 or >65535)throw new InvalidDataException("Invalid material output.");
                         var bytes=new byte[(int)input.Length];input.ReadExactly(bytes);
-                        if(SeamMaterial.Parse(bytes)?.Pores is null)throw new InvalidDataException("Invalid skin tile material output.");
+                        var parsed=SeamMaterial.Parse(bytes);if(parsed is null||(parsed.Pores is null&&(!parsed.IsOrdinarySkinLighting||parsed.Lighting is null)))throw new InvalidDataException("Invalid skin material output.");
+                        input.Position=0;
+                    }
+                    else if(model)
+                    {
+                        if(input.Length<68||input.Length>64*1024*1024)throw new InvalidDataException("Invalid face model output.");
+                        var bytes=new byte[(int)input.Length];input.ReadExactly(bytes);
+                        if(SeamNeckConnection.Count(bytes)<=0||SeamModels.Read(bytes).Length==0)
+                            throw new InvalidDataException("Invalid repaired face model.");
                         input.Position=0;
                     }
                     else if(input.Length<=80)throw new InvalidDataException("Invalid texture output.");
