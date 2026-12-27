@@ -60,6 +60,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
     HairPoseSolver.PoseFrame? neutralHead,neutralTorso;
     readonly Dictionary<int,string> redRoots=new();
     readonly Dictionary<int,int> redDescendants=new();
+    Vector3? smoothedLift;
+    float? smoothedRed;
+    long motionTick;
 
     readonly record struct PoseIdentity(nint Pose,nint Skeleton,nint Bones,nint Parents,nint Model,int Count);
     readonly record struct Identity(nint Actor,nint Draw,nint Skeleton,nint Partials,int Count,int HairPartial,PoseIdentity Body,PoseIdentity Hair);
@@ -650,6 +653,25 @@ internal sealed unsafe class HairLivePreview : IDisposable
         var points=mode.Auto?HairMeshClearance.SkinWeighted(parentWeighted,frames):[];
         var offset=HairPoseSolver.HairALiftWeighted(frames,chains,settings,mode,points)??throw new InvalidOperationException($"Unable to calculate weighted Hair A lift ({points.Length} valid posed samples). Try manual lift.");
         if(!Finite(offset)||offset.LengthSquared()>.451f*.451f)throw new InvalidDataException("Hair A lift exceeded the movement bound.");
+        // Filter only the additive correction in a torso-relative coordinate frame. The native
+        // animation remains unfiltered, and the original ownership/restore logic is unchanged.
+        long now=System.Diagnostics.Stopwatch.GetTimestamp();
+        float elapsed=motionTick==0?0:(float)System.Diagnostics.Stopwatch.GetElapsedTime(motionTick,now).TotalSeconds;
+        motionTick=now;
+        Quaternion basis=mode.BodyRelative&&frames.TryGetValue("j_sebo_c",out var torso)?Quaternion.Normalize(torso.Rotation):Quaternion.Identity;
+        Vector3 localTarget=Vector3.Transform(offset,Quaternion.Conjugate(basis));
+        bool urgent=false;
+        if(mode.Auto&&settings.SmoothingSeconds>0&&elapsed<=.30f&&smoothedLift is Vector3 previous){
+            var previousWorld=Vector3.Transform(previous,basis);
+            float? previousResidual=HairPoseSolver.HairALiftResidual(frames,chains,settings,points,previousWorld);
+            float? targetResidual=HairPoseSolver.HairALiftResidual(frames,chains,settings,points,offset);
+            if(previousResidual is float pr&&targetResidual is float tr){
+                urgent=pr>tr+.015f;
+                if(HairMotionFilter.KeepCandidate(previous,localTarget,pr,tr,mode.Amount))localTarget=previous;
+            }
+        }
+        smoothedLift=HairMotionFilter.Offset(smoothedLift,localTarget,elapsed,settings.SmoothingSeconds,settings.IdleDeadband,mode.Amount,urgent);
+        offset=Vector3.Transform(smoothedLift.Value,basis);
         var desired=WithOffset(baseline,offset);
         Vector3 delta=Position(desired)-Position(current);
         var writes=new List<(int Index,hkQsTransformf Current,hkQsTransformf Original,hkQsTransformf Desired)>();
@@ -666,6 +688,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
             Reacquire(out _,out var syncedHair,out var syncedBody,out var syncedHairModel,true);
             if(mode.RedOnly){
                 float angle=HairPoseSolver.RedAxisHeadTurn(frames,chains,neutralHead!.Value,neutralTorso!.Value,Math.Clamp(mode.ChainStrength,.1f,1f),Math.Clamp(mode.ChainRotation,0,100f),mode.ReverseRed,mode.SuppressProne)??throw new InvalidOperationException("Unable to resolve head turn relative to the posed torso.");
+                bool fading=mode.SuppressProne&&frames.TryGetValue("j_sebo_c",out var fadeUpper)&&frames.TryGetValue("j_sebo_b",out var fadeLower)&&HairPoseSolver.UprightChainFactor(fadeUpper.Position-fadeLower.Position)<.2f;
+                smoothedRed=HairMotionFilter.Angle(smoothedRed,angle,elapsed,settings.SmoothingSeconds,settings.IdleDeadband*200f,mode.ChainRotation,fading);
+                angle=smoothedRed.Value;
                 FrameRedOnly(syncedHair,syncedHairModel,angle);
                 correctedBones+=parentCount;status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); local red/X {angle:+0.0;-0.0;0.0} deg, {owned.Count} root(s).";return;
             }
@@ -735,6 +760,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 }
             }catch(Exception e){log.Warning("Live hair restoration skipped ({Type}); the game will refresh its pose.",e.GetType().Name);}
         }
+        smoothedLift=null;smoothedRed=null;motionTick=0;
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
         chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
     }

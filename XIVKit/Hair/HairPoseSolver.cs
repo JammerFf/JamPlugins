@@ -17,7 +17,7 @@ public static class HairPoseSolver
     public sealed record Chain(string[] NamedBones, Anchor?[] Anchors);
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
-        bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f);
+        bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f, float SmoothingSeconds=.16f, float IdleDeadband=.008f);
     public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true,bool Combine=false,float ChainStrength=.60f,float ChainMove=.08f,float ChainRotation=75f,bool RedOnly=true,bool ReverseRed=false,bool SuppressProne=true);
     // Live tuning changes only numeric settings. Preserve the binding-dependent mode flags.
     static float TuningValue(float value,float previous,float min,float max)
@@ -30,7 +30,9 @@ public static class HairPoseSolver
         MaxRotationDegrees=TuningValue(requested.MaxRotationDegrees,current.MaxRotationDegrees,0,current.BackHug?100f:60f),
         DrapeClearance=TuningValue(requested.DrapeClearance,current.DrapeClearance,.035f,.20f),
         DrapeStrength=TuningValue(requested.DrapeStrength,current.DrapeStrength,0,1f),
-        ExtraUpperClearance=TuningValue(requested.ExtraUpperClearance,current.ExtraUpperClearance,0,.20f)};
+        ExtraUpperClearance=TuningValue(requested.ExtraUpperClearance,current.ExtraUpperClearance,0,.20f),
+        SmoothingSeconds=TuningValue(requested.SmoothingSeconds,current.SmoothingSeconds,0,.50f),
+        IdleDeadband=TuningValue(requested.IdleDeadband,current.IdleDeadband,0,.025f)};
     public static HairALiftSettings Retune(HairALiftSettings current,HairALiftSettings requested)=>current with{
         Amount=TuningValue(requested.Amount,current.Amount,0,.45f),
         ChainStrength=TuningValue(requested.ChainStrength,current.ChainStrength,.1f,1f),
@@ -263,6 +265,22 @@ public static class HairPoseSolver
         if(!lift.Auto)return (lift.BodyRelative?body.Back:Vector3.UnitY)*lift.Amount;
         return SearchHairALift(body,lift,points);
     }
+    // Evaluate the same approximate clearance objective for the previously applied offset.
+    // This lets the motion filter avoid changing direction for nearly equivalent solutions.
+    public static float? HairALiftResidual(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
+        Settings collision,IReadOnlyList<WeightedPoint> points,Vector3 translation)
+    {
+        if(!Finite(translation)||translation.LengthSquared()>.451f*.451f||
+            !TryBody(frames,chains,collision.Clearance,out var body,collision.ExtraUpperClearance))return null;
+        float worst=0;int count=0;
+        foreach(var p in points){
+            if(!Finite(p.Position)||!Finite(p.LiftWeight)||p.LiftWeight is <.05f or >1f)continue;
+            worst=Math.Max(worst,Push(body,p.Position+translation*p.LiftWeight).Length());
+            if(++count==384)break;
+        }
+        return count>=3&&Finite(worst)?worst:null;
+    }
+
     private static Vector3? SearchHairALift(Body body,HairALiftSettings lift,IReadOnlyList<WeightedPoint> points)
     {
         Vector3 direction=lift.BodyRelative?body.Back:Vector3.UnitY;

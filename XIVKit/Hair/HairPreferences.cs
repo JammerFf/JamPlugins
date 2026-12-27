@@ -5,8 +5,8 @@ namespace JTweaks.Hair;
 /// <summary>Local saved controls only; never persists a running session, actor, resource or native pointers. Shared-collection permission is an explicit local opt-in.</summary>
 public sealed record HairPreferences
 {
-    public HairPoseSolver.Settings? Pose { get; init; } = new(Clearance:.074f,ExtraUpperClearance:.029f);
-    public HairPoseSolver.HairALiftSettings? Lift { get; init; } = new(Combine:true,ChainStrength:.92f,ChainMove:.048f,ChainRotation:24f);
+    public HairPoseSolver.Settings? Pose { get; init; } = new(Clearance:.074f,ExtraUpperClearance:.020f);
+    public HairPoseSolver.HairALiftSettings? Lift { get; init; } = new(Combine:true,ChainStrength:1f,ChainMove:.048f,ChainRotation:100f);
     public bool PostPhysics { get; init; } = true;
     public bool HairA { get; init; } = true;
     public bool Mesh { get; init; }

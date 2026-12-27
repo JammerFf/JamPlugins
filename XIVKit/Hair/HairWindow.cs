@@ -37,6 +37,7 @@ internal sealed class HairWindow : IDisposable
     bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
     float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
     float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f,liveDrapeClearance=.105f,liveDrapeStrength=.85f,liveUpperExtra=0f,liveHairALift=.20f,liveCombinedStrength=.60f,liveCombinedMove=.08f,liveCombinedTurn=75f;
+    float liveSmooth=.16f,liveIdleDeadband=.008f;
     bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false,liveBackHug=false,liveHairA=false,liveHairAAuto=true,liveHairABack=true,liveHairACombine=false,liveRedOnly=true,liveReverseRed=false,liveSuppressProne=true;
     bool segmentCapsules,widerSwing,reduceAnimationPull,lighterHair,moreSolverPasses,releaseFixedLength,pinExistingAnchor,drapeWeights;
     float drapeAmount=.20f;
@@ -187,7 +188,7 @@ internal sealed class HairWindow : IDisposable
         try{return active is not null?StillActive():Capture()==expected.Snapshot;}catch{return false;}
     }
     bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(p.InternalName,"Brio",StringComparison.OrdinalIgnoreCase)));
-    HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra);
+    HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra,liveSmooth,liveIdleDeadband);
     HairPoseSolver.HairALiftSettings CurrentLiftSettings()=>new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne);
     HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?CurrentLiftSettings():null;
     HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,AllowShared=allowShared};
@@ -196,7 +197,7 @@ internal sealed class HairWindow : IDisposable
         var pose=p.Pose!;var lift=p.Lift!;
         liveStrength=pose.Strength;liveClearance=pose.Clearance;liveRoot=pose.MaxRootTranslation;liveChild=pose.MaxChildTranslation;liveTurn=pose.MaxRotationDegrees;
         liveTranslateRoot=pose.TranslateRoot;liveRotate=pose.Rotate;liveFollowAnchors=pose.FollowAnchors;liveBackHug=pose.BackHug;
-        liveDrapeClearance=pose.DrapeClearance;liveDrapeStrength=pose.DrapeStrength;liveUpperExtra=pose.ExtraUpperClearance;
+        liveDrapeClearance=pose.DrapeClearance;liveDrapeStrength=pose.DrapeStrength;liveUpperExtra=pose.ExtraUpperClearance;liveSmooth=pose.SmoothingSeconds;liveIdleDeadband=pose.IdleDeadband;
         liveHairALift=lift.Amount;liveHairAAuto=lift.Auto;liveHairABack=lift.BodyRelative;liveHairACombine=lift.Combine;
         liveCombinedStrength=lift.ChainStrength;liveCombinedMove=lift.ChainMove;liveCombinedTurn=lift.ChainRotation;
         liveRedOnly=lift.RedOnly;liveReverseRed=lift.ReverseRed;liveSuppressProne=lift.SuppressProne;
@@ -291,6 +292,9 @@ internal sealed class HairWindow : IDisposable
                     ModeCheckbox("Hair A lift (experimental)",ref liveHairA);
                     if(liveHairA){
                         ImGui.TextWrapped("Lift the verified standard Hair A bone and its hair-only descendants without rotating Hair A. Optional combined mode also adjusts the custom physics chain. Clear manual offsets first.");
+                        tuningChanged|=ImGui.SliderFloat("Motion smoothness (s)",ref liveSmooth,0,.50f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        tuningChanged|=ImGui.SliderFloat("Idle movement dead zone (m)",ref liveIdleDeadband,0,.025f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        ImGui.TextWrapped("Eases Hair A lift and head-turn-only corrections; small idle changes are ignored, large outward corrections react faster. Set smoothness to zero for instant response.");
                         ModeCheckbox("Automatically find minimum lift",ref liveHairAAuto);
                         ModeCheckbox("Use body-relative outward direction",ref liveHairABack);
                         tuningChanged|=ImGui.SliderFloat(liveHairAAuto?"Maximum Hair A lift (m)":"Manual Hair A lift (m)",ref liveHairALift,0,.45f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
