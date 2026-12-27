@@ -1,0 +1,53 @@
+using JTweaks.Hair;
+using System.Numerics;
+using System.Collections.Generic;
+using System.Linq;
+using static JTweaks.Hair.HairPoseSolver;
+
+class HairPoseTests
+{
+ static int checks;
+ static void Check(bool cond,string name){if(!cond)throw new System.Exception("FAIL: "+name);checks++;System.Console.WriteLine("PASS "+name);}
+ static PoseFrame F(float x,float y,float z)=>new(new(x,y,z),Quaternion.Identity);
+ static Dictionary<string,PoseFrame> Body()=>new(System.StringComparer.Ordinal){
+  ["j_sebo_a"]=F(0,.82f,0),["j_sebo_b"]=F(0,1.04f,0),["j_sebo_c"]=F(0,1.32f,0),["j_kubi"]=F(0,1.47f,0),["j_kao"]=F(0,1.6f,0),
+  ["j_sako_l"]=F(-.16f,1.33f,0),["j_sako_r"]=F(.16f,1.33f,0),["j_mune_l"]=F(-.08f,1.18f,.12f),["j_mune_r"]=F(.08f,1.18f,.12f),
+  ["j_ex_h0001_ke_a"]=F(0,1.46f,-.025f),["j_ex_h0001_ke_b"]=F(.09f,1.19f,.03f),["j_ex_h0001_ke_c"]=F(.1f,.91f,.02f)};
+ static Chain Rig()=>new(["j_ex_h0001_ke_a","j_ex_h0001_ke_b","j_ex_h0001_ke_c"],[null,new("j_sebo_c",new(0,-.13f,-.14f)),new("j_sebo_b",new(0,-.13f,-.13f))]);
+ static bool Near(Vector3 a,Vector3 b,float tol=.0001f)=>Vector3.Distance(a,b)<tol;
+ static void Main(){
+ var frames=Body();var chain=Rig();var opt=new Settings(.85f,.12f,.06f,.18f,35,true,true,true);
+ var result=Solve(frames,[chain],opt);Check(result.Length==3,"Three compatible hair bones returned");
+ Check(result[0].Position.Z<frames[chain.NamedBones[0]].Position.Z,"Root lifted toward actual posterior rather than through neck");
+ Check(result[1].Position.Z<-.05f&&result[2].Position.Z<-.03f,"Buried children move behind torso");
+ Check(System.MathF.Abs(result[1].Position.X)<.09f&&System.MathF.Abs(result[2].Position.X)<.1f,"Body anchors limit sideways swing");
+ Check(Vector3.Distance(result[0].Position,frames[result[0].Name].Position)<=.06001f&&result.Skip(1).All(r=>Vector3.Distance(r.Position,frames[r.Name].Position)<=.18001f),"Maximum translation respected individually");
+ Check(result.All(r=>System.MathF.Abs(r.Rotation.LengthSquared()-1)<.001f),"Normalized rotations");
+ Check(result.Any(r=>Quaternion.Dot(r.Rotation,Quaternion.Identity)<.9999f),"Rotation follows corrected hair-chain direction");
+ Check(result.All(r=>2*System.MathF.Acos(System.Math.Clamp(System.MathF.Abs(Quaternion.Dot(r.Rotation,Quaternion.Identity)),0f,1f))<=35*System.MathF.PI/180+.0001f),"Rotation limits respected");
+ // A rigid whole-body pose transform must rotate the correction with the body in space.
+ var proneQ=Quaternion.CreateFromAxisAngle(Vector3.UnitX,System.MathF.PI*.5f);var trans=new Vector3(.3f,.2f,.4f);
+ var prone=frames.ToDictionary(p=>p.Key,p=>new PoseFrame(trans+Vector3.Transform(p.Value.Position,proneQ),Quaternion.Normalize(proneQ*p.Value.Rotation)),System.StringComparer.Ordinal);
+ var proneResult=Solve(prone,[chain],opt);Check(proneResult.Length==result.Length&&proneResult.Zip(result).All(p=>Near(p.First.Position,trans+Vector3.Transform(p.Second.Position,proneQ),.0002f)),"Prone body-relative translation equals rotated upright correction");
+ Check(proneResult.Zip(result).All(p=>System.MathF.Abs(Quaternion.Dot(p.First.Rotation,Quaternion.Normalize(proneQ*p.Second.Rotation)))>.9999f),"Prone body-relative rotations follow pose rather than world axis");
+ var turned=frames.ToDictionary(p=>p.Key,p=>new PoseFrame(Vector3.Transform(p.Value.Position,Quaternion.CreateFromAxisAngle(Vector3.UnitY,.9f)),Quaternion.CreateFromAxisAngle(Vector3.UnitY,.9f)),System.StringComparer.Ordinal);
+ var turnedResult=Solve(turned,[chain],opt);Check(turnedResult.Length==3,"Turned-body solve stays valid");
+ var disabled=Solve(frames,[chain],opt with{TranslateRoot=false,Rotate=false});Check(Near(disabled[0].Position,frames[chain.NamedBones[0]].Position)&&disabled.All(x=>x.Rotation==Quaternion.Identity),"Root translation and rotation independent toggles");
+ var collisionOnly=Solve(frames,[chain],opt with{FollowAnchors=false});Check(collisionOnly.Length==3&&collisionOnly[1].Position.Z<0,"Clearance-only still moves buried nodes");
+ var broad=Body();broad["j_ex_h0001_ke_b"]=F(0,1.19f,-.15f);broad["j_ex_h0001_ke_c"]=F(0,.91f,-.15f);
+ var baseOnly=Solve(broad,[chain],opt with{FollowAnchors=false,TranslateRoot=false});var envelope=new Dictionary<string,Vector3[]>{{chain.NamedBones[1],[new(0,0,.12f)]}};
+ var mesh=Solve(broad,[chain],opt with{FollowAnchors=false,TranslateRoot=false},envelope);
+ Check(mesh[1].Position.Z<baseOnly[1].Position.Z-.015f,"Optional geometry envelope catches clipping when bone center itself is clear");
+ var high=Body();high[chain.NamedBones[0]]=F(0,1.65f,-.2f);high[chain.NamedBones[1]]=F(0,1.25f,-.2f);high[chain.NamedBones[2]]=F(0,.91f,-.2f);
+ var highRes=Solve(high,[chain],opt);Check(Near(highRes[0].Position,high[chain.NamedBones[0]].Position),"High already-clear root stays still despite anchor-driven child sway");
+ var fallback=Body();fallback.Remove("j_mune_l");fallback.Remove("j_mune_r");Check(Solve(fallback,[chain],opt).Length==3,"Original back anchors disambiguate posterior if chest frames absent");
+ var noAnchor=new Chain(chain.NamedBones,[null,null,null]);Check(Solve(fallback,[noAnchor],opt).Length==0,"Refuse ambiguous posterior without chest/anchor evidence");
+ var noBody=Body();noBody.Remove("j_sebo_c");Check(Solve(noBody,[chain],opt).Length==0,"Missing spine frame fails closed");
+ var bad=Body();bad[chain.NamedBones[1]]=new(new(float.NaN,0,0),Quaternion.Identity);Check(Solve(bad,[chain],opt).Length==0,"Invalid hair input fails closed");
+ Check(Solve(frames,[chain],opt with{Strength=float.NaN}).Length==0&&Solve(frames,[chain],opt with{Clearance=.9f}).Length==0,"Invalid settings refused");
+ Check(Solve(frames,[new Chain(["j_sebo_b","j_sebo_c"],[null,null])],opt).Length==0,"Body bones never targeted");
+ Check(Solve(frames,[chain,chain],opt).Length==3,"Duplicate chains do not emit competing targets");
+ Check(Solve(frames,[chain],opt).SequenceEqual(result)&&Near(frames[chain.NamedBones[1]].Position,new(.09f,1.19f,.03f)),"Deterministic absolute output and original input unchanged");
+ System.Console.WriteLine($"Hair Pose Solver: {checks} offline checks passed.");
+ }
+}

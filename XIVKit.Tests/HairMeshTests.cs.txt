@@ -1,0 +1,50 @@
+using JTweaks.Hair;
+using System.Numerics;
+using System.Buffers.Binary;
+class HairMeshTests {
+ static int checks;
+ static void Check(bool cond,string name){if(!cond)throw new Exception("FAILED "+name);checks++;Console.WriteLine("PASS "+name);}
+ static void Reject(Action a,string name){try{a();}catch(InvalidDataException){Check(true,name);return;}Check(false,name);}
+ static byte[] Model(bool eight=false){
+  int sh=204,str=212,h=244,lod=300,mt=480,bones=520,table=528,bs=532,vb=536,stride=eight?28:20,ib=vb+4*stride;
+  var b=new byte[ib+6];
+  void U(int p,int x)=>BinaryPrimitives.WriteUInt16LittleEndian(b.AsSpan(p,2),(ushort)x);
+  void I(int p,int x)=>BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(p,4),x);
+  void F(int p,float x)=>I(p,BitConverter.SingleToInt32Bits(x));
+  I(0,0x01000006);I(4,vb-68);U(12,1);I(16,vb);I(28,ib);I(40,4*stride);I(52,6);b[64]=1;
+  b[68]=0;b[69]=0;b[70]=2;b[71]=0;
+  b[76]=0;b[77]=12;b[78]=(byte)(eight?17:8);b[79]=1;
+  b[84]=0;b[85]=(byte)(eight?20:16);b[86]=(byte)(eight?17:5);b[87]=2;b[92]=255;
+  U(sh,2);I(sh+4,32);System.Text.Encoding.ASCII.GetBytes("hair_a\0hair_b\0").CopyTo(b,str);
+  U(h+4,1);U(h+10,1);U(h+12,2);U(h+14,1);U(h+44,2);U(lod+2,1);U(mt,4);I(mt+4,3);
+  b[mt+32]=(byte)stride;b[mt+35]=1;I(bones+4,7);U(table,1);U(table+2,2);U(bs+2,1);
+  for(int j=0;j<4;j++){
+   int a=vb+j*stride;F(a,j*.04f);F(a+4,.1f);F(a+8,-.1f);
+   b[a+12]=160;b[a+13]=95;b[a+(eight?20:16)]=0;b[a+(eight?21:17)]=1;
+   if(eight){b[a+12]=80;b[a+19]=80;b[a+27]=0;}
+  }
+  U(ib,0);U(ib+2,1);U(ib+4,2);
+  return b;
+ }
+ static void Main(){
+  var m=Model();var orig=(byte[])m.Clone();var sample=HairMeshClearance.Read(m,["hair_a"]);
+  Check(m.SequenceEqual(orig)&&sample.Length==3,"Only base triangle vertices, no source changes");
+  Check(sample.All(x=>x.Target=="hair_a"&&x.Influences.Length==2&&Math.Abs(x.Influences.Sum(w=>w.Weight)-1)<1e-6),"Named normalized blend influences");
+  var eight=HairMeshClearance.Read(Model(true),["hair_a"]);Check(eight.Length==3&&eight.All(x=>x.Influences.Length==2&&Math.Abs(x.Influences.First(i=>i.Bone=="hair_a").Weight-160/255f)<1e-6),"Packed eight-byte influence decode with duplicate bone merging");
+  Check(HairMeshClearance.Read(m,["unknown"]).Length==0,"Ignore meshes outside requested bone set");
+  var rest=new Dictionary<string,HairPoseSolver.PoseFrame>{{"hair_a",new(Vector3.Zero,Quaternion.Identity)},{"hair_b",new(Vector3.Zero,Quaternion.Identity)}};
+  Check(HairMeshClearance.BuildEnvelopes(sample,rest)["hair_a"].Length==3,"Strongly weighted local envelope");
+  var rot=Quaternion.CreateFromAxisAngle(Vector3.UnitZ,MathF.PI/2);
+  var pose=new Dictionary<string,HairPoseSolver.PoseFrame>{{"hair_a",new(new(.2f,0,0),rot)},{"hair_b",new(Vector3.Zero,Quaternion.Identity)}};
+  var s=sample[0];var expect=(Vector3.Transform(s.Position,rot)+new Vector3(.2f,0,0))*(160/255f)+s.Position*(95/255f);
+  Check(Vector3.Distance(HairMeshClearance.Skin(s,rest,pose)!.Value,expect)<1e-6,"Encoded multi-bone weights give exact analytical skin result");
+  pose.Remove("hair_b");Check(HairMeshClearance.Skin(s,rest,pose)==null,"Do not renormalize unavailable pose influences");
+  rest["hair_a"]=new(new(2,2,2),Quaternion.Identity);Check(HairMeshClearance.BuildEnvelopes(sample,rest).Count==0,"Reject misaligned reference frames");
+  Reject(()=>HairMeshClearance.Read(m[..100],["hair_a"]),"Truncated model rejected");
+  var invalid=Model();invalid[536+16]=9;Reject(()=>HairMeshClearance.Read(invalid,["hair_a"]),"Weighted invalid bone slot rejected");
+  invalid=Model();invalid[536+12]=1;Reject(()=>HairMeshClearance.Read(invalid,["hair_a"]),"Corrupt weight sum rejected");
+  invalid=Model();invalid[70]=3;Reject(()=>HairMeshClearance.Read(invalid,["hair_a"]),"Unsupported position type rejected");
+  Reject(()=>HairMeshClearance.Read(m,["hair_a"],15),"Sampling budget enforced");
+  Console.WriteLine($"Hair mesh: {checks} offline checks passed.");
+ }
+}

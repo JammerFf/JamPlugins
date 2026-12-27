@@ -59,6 +59,8 @@ class HairTests
   var file=Path.Combine(dir,"Local.pmp");string key="chara/human/c0801/skeleton/hair/h0114/phy_c0801h0114.phyb";HairCollision.Export(key,res.Bytes,file);using var zip=ZipFile.OpenRead(file);
   Check(zip.Entries.Count==3,"PMP contains only manifest, redirect and physics file");using var doc=JsonDocument.Parse(zip.GetEntry("default_mod.json")!.Open());Check(doc.RootElement.GetProperty("Files").GetProperty(key).GetString()=="physics/hair.phyb","PMP maps exact hair resource");using var entry=zip.GetEntry("physics/hair.phyb")!.Open();using var ms=new MemoryStream();entry.CopyTo(ms);Check(res.Bytes.SequenceEqual(ms.ToArray()),"PMP byte-identical to preview");
   Reject(()=>HairCollision.Export("chara/human/c0801/skeleton/base/b0001/phy_c0801b0001.phyb",res.Bytes,Path.Combine(dir,"bad.pmp")),"Refuse body physics export");
+  Reject(()=>HairCollision.Export(key,res.Bytes,Path.Combine(dir,"incomplete.pmp"),"chara/human/c0801/obj/hair/h0114/model/c0801h0114_hir.mdl",null),"Refuse incomplete optional model export");
+  Reject(()=>HairCollision.Export(key,res.Bytes,Path.Combine(dir,"wrong.pmp"),"chara/human/c0801/obj/face/f0001/model/c0801f0001_fac.mdl",new byte[128]),"Refuse non-hair model export");
  }finally{foreach(var p in Directory.EnumerateFiles(dir))File.Delete(p);Directory.Delete(dir,false);}
  Console.WriteLine($"Hair Collision: {checks} offline checks passed.");
  }

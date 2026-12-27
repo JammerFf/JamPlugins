@@ -143,18 +143,22 @@ public static class HairCollision
             (f.Extension is null?verified.Extension is null:verified.Extension is not null&&verified.Extension.Payload.AsSpan().SequenceEqual(f.Extension.Payload)),"Physics serialization verification failed.");
         return new(output,editedSims,editedChains,editedNodes,newNames.Length,initial.ExistingTorsoShapes,backAnchors,lower);
     }
-    public static void Export(string target,byte[] bytes,string path)
+    public static void Export(string target,byte[] bytes,string path,string? modelTarget=null,byte[]? modelBytes=null)
     {
         Check(IsHairPhysics(target),"Only an exact hair physics resource can be exported.");_ = Strict(bytes);
+        Check((modelTarget is null)==(modelBytes is null),"Missing potential hair model export pair.");
+        if(modelTarget is not null&&modelBytes is not null){Check(IsHairModel(modelTarget),"Only an exact hair model resource can be exported.");_=ModelBones(modelBytes);}
         if(!Path.IsPathFullyQualified(path)||path.StartsWith(@"\\")||!path.EndsWith(".pmp",StringComparison.OrdinalIgnoreCase)||File.Exists(path)||new DriveInfo(Path.GetPathRoot(path)!).DriveType==DriveType.Network)throw new IOException("Choose a new local PMP filename.");
         string parent=Path.GetDirectoryName(path)!;for(DirectoryInfo? d=new(parent);d is not null;d=d.Parent)if((d.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException("Choose a folder outside linked locations.");
         string tmp=Path.Combine(parent,Guid.NewGuid().ToString("N")+".tmp");
         try{
             using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write))using(var zip=new ZipArchive(fs,ZipArchiveMode.Create)){
                 using(var entry=zip.CreateEntry("physics/hair.phyb",CompressionLevel.Fastest).Open())entry.Write(bytes);
+                var redirects=new Dictionary<string,string>{{target,"physics/hair.phyb"}};
+                if(modelTarget is not null&&modelBytes is not null){using var entry=zip.CreateEntry("models/hair.mdl",CompressionLevel.Fastest).Open();entry.Write(modelBytes);redirects.Add(modelTarget,"models/hair.mdl");}
                 void Json<T>(string name,T data){using var entry=zip.CreateEntry(name).Open();JsonSerializer.Serialize(entry,data);}
                 Json("meta.json",new{FileVersion=3,Name=Path.GetFileNameWithoutExtension(path),Author="Local edit",Description="Experimental hair collision correction. Keep original hair and body mods enabled; respect original artists' terms.",Version="1.0",Website="",ModTags=Array.Empty<string>(),Image=""});
-                Json("default_mod.json",new{Files=new Dictionary<string,string>{{target,"physics/hair.phyb"}},FileSwaps=new Dictionary<string,string>(),Manipulations=Array.Empty<object>()});
+                Json("default_mod.json",new{Files=redirects,FileSwaps=new Dictionary<string,string>(),Manipulations=Array.Empty<object>()});
             }File.Move(tmp,path,false);
         }finally{if(File.Exists(tmp))File.Delete(tmp);}
     }

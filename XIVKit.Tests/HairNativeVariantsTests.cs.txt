@@ -1,0 +1,83 @@
+using JTweaks.Hair;
+using System.Numerics;
+
+internal static class HairNativeVariantsTests
+{
+    static int checks;
+    static void Check(bool good, string description)
+    {
+        checks++;
+        if (!good) throw new Exception(description);
+    }
+    static PhybNode Node(string name) => new()
+    {
+        Bone = PhybName.From(name), Radius = .01f, AttractByAnimation = .4f,
+        GravityScale = 1, ConeMaxAngle = 1, CollisionFlags = 3, ContinuousCollisionFlags = 5,
+    };
+    static PhybChain Chain(string a, string b) => new() { Nodes = [Node(a), Node(b), Node("")] };
+    static PhybFile Fixture()
+    {
+        var back = new PhybSimulator
+        {
+            Group = 4,
+            Chains = [Chain("hair_a", "hair_b")],
+            Attracts = [new PhybAttract { Bone = PhybName.From("j_sebo_c"), Chain = 0, Node = 1,
+                Stiffness = .01f, Offset = new Vector3(.05f, -.28f, 0) }]
+        };
+        var front = new PhybSimulator { Group = 3, Chains = [Chain("hair_a", "hair_b")] };
+        return new PhybFile { DataType = 2, Simulators = [back, front] };
+    }
+    public static void Main()
+    {
+        string[] names = ["hair_a", "hair_b"];
+        var fixture = Fixture();
+        var original = fixture.ToBytes();
+        var summary = HairNativeVariants.Inspect(original, names);
+        Check(summary.BackChains == 1 && summary.SpineAnchors == 1 && summary.CanPin && summary.CanReleaseLength, "Summary");
+        var noOp = HairNativeVariants.Apply(original, names);
+        Check(noOp.Bytes.SequenceEqual(original) && noOp.ChangedSimulators == 0, "Default exact preservation");
+        var active = new HairNativeVariants.Options(true,true,true,true,true,true,true);
+        var result = HairNativeVariants.Apply(original, names, active);
+        Check(result.ChangedSimulators == 1 && result.ChangedChains == 1 && result.ChangedNodes == 2 && result.AddedPins == 1, "Counts");
+        var parsed = PhybFile.Parse(result.Bytes);
+        Check(parsed.ToBytes().SequenceEqual(result.Bytes), "Output strict roundtrip");
+        var after = parsed.Simulators[0];
+        var before = fixture.Simulators[0];
+        Check(after.Chains[0].Type == 1, "Capsules");
+        Check(after.ConstraintLoop == 4 && after.CollisionLoop == 4, "Passes");
+        Check(after.Flags == (before.Flags & ~PhybSimulatorFlags.FixedLength), "Only fixed length flag changed");
+        Check(after.Pins.Count == 1 && after.Pins[0].Bone.Text == before.Attracts[0].Bone.Text &&
+            after.Pins[0].Offset == before.Attracts[0].Offset && after.Pins[0].Node == 1 &&
+            after.Pins[0].Chain == before.Attracts[0].Chain, "Exact native spine target");
+        Check(after.Attracts[0].Stiffness == before.Attracts[0].Stiffness, "Preserved native attract");
+        for (int n = 0; n < after.Chains[0].Nodes.Count; n++)
+        {
+            var a = after.Chains[0].Nodes[n]; var b = before.Chains[0].Nodes[n];
+            Check(a.CollisionFlags == b.CollisionFlags && a.ContinuousCollisionFlags == b.ContinuousCollisionFlags &&
+                a.Bone.Equals(b.Bone) && a.Radius == b.Radius, "Per-node untouched identity and collision flags");
+            if (n == 0)
+                Check(a.GravityScale == b.GravityScale && a.AttractByAnimation == b.AttractByAnimation &&
+                    a.ConeMaxAngle == b.ConeMaxAngle, "Root preserved");
+            else
+                Check(a.GravityScale == .35f && a.AttractByAnimation == .1f && a.ConeMaxAngle > 1, "Moving node");
+        }
+        var frontBefore = new PhybFile { DataType = 2, Simulators = [fixture.Simulators[1]] }.ToBytes();
+        var frontAfter = new PhybFile { DataType = 2, Simulators = [parsed.Simulators[1]] }.ToBytes();
+        Check(frontBefore.SequenceEqual(frontAfter), "Front simulator exact");
+        var bad = HairNativeVariants.Apply(original, ["hair_a"], active);
+        Check(bad.Bytes.SequenceEqual(original), "Unverified bones skipped");
+        var conflict = Fixture();
+        conflict.Simulators[0].Chains.Add(Chain("unknown", "unknown2"));
+        var conflicts = HairNativeVariants.Apply(conflict.ToBytes(), names, new HairNativeVariants.Options(MoreSolverPasses:true,ReleaseFixedLength:true,PinExistingAnchor:true));
+        Check(conflicts.Bytes.SequenceEqual(conflict.ToBytes()), "Mixed simulator-wide options skipped");
+        var pinned = Fixture();
+        pinned.Simulators[0].Pins.Add(new PhybPin { Bone = PhybName.From("j_sebo_c"), Chain = 0, Node = 1 });
+        var pinResult = HairNativeVariants.Apply(pinned.ToBytes(), names, active);
+        var pinAfter = PhybFile.Parse(pinResult.Bytes).Simulators[0];
+        Check(pinResult.AddedPins == 0 && pinAfter.Chains[0].Nodes[1].GravityScale == 1, "Existing pinned bone preserved");
+        var ambiguous = Fixture();
+        ambiguous.Simulators[0].Attracts.Add(ambiguous.Simulators[0].Attracts[0].Clone());
+        Check(!HairNativeVariants.Inspect(ambiguous.ToBytes(), names).CanPin, "Competing anchors refused");
+        Console.WriteLine($"{checks} native variant checks passed.");
+    }
+}

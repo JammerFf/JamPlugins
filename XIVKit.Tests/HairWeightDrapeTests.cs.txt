@@ -1,0 +1,26 @@
+using JTweaks.Hair;
+using System.Text;
+class DrapeTests {
+ static int checks;
+ static void Check(bool c,string n){if(!c)throw new Exception(n);Console.WriteLine("PASS "+n);checks++;}
+ static void Reject(Action a,string n){try{a();}catch(InvalidDataException){Check(true,n);return;}throw new Exception(n);}
+ static PhybName N(string s)=>PhybName.From(s);
+ static byte[] Physics(int group=4,bool pin=false){var s=new PhybSimulator{Group=(byte)group,Chains=[new(){Nodes=[new(){Bone=N("j_ex_h1234_ke_a")},new(){Bone=N("j_ex_h1234_ke_b")},new()]}],Attracts=[new(){Chain=0,Node=1,Bone=N("j_sebo_c"),Stiffness=.01f}]};if(pin)s.Pins.Add(new(){Chain=0,Node=1,Bone=N("j_sebo_c")});return new PhybFile{Simulators=[s]}.ToBytes();}
+ static (byte[] Bytes,int Vertex,int Index,int Stride) Model(string mat="mt_test_hir_a.mtrl",string spine="j_sebo_c"){
+   string[] names=[mat,"j_ex_h1234_ke_b",spine,"j_kao","j_ex_h1234_ke_a"];int[] offsets=new int[names.Length];int q=0;for(int i=0;i<names.Length;i++){offsets[i]=q;q+=names[i].Length+1;}byte[] namesBytes=Encoding.ASCII.GetBytes(string.Join('\0',names)+'\0');
+   int str=68+136+8,h=str+namesBytes.Length,l=h+56,m=l+180,matOfs=m+36,bone=matOfs+4,bt=bone+16,end=bt+4+8,vb=end+192+8,stride=24,n=12,vs=stride*n,ib=vb+vs;byte[] b=new byte[ib+6];
+   void U(int p,int x)=>BitConverter.GetBytes((ushort)x).CopyTo(b,p);void I(int p,int x)=>BitConverter.GetBytes(x).CopyTo(b,p);void F(int p,float x)=>BitConverter.GetBytes(x).CopyTo(b,p);
+   I(0,0x01000006);I(4,136);I(8,vb-204);U(12,1);U(14,1);I(16,vb);I(28,ib);I(40,vs);I(52,6);b[64]=1;
+   byte[][] fields=[[0,0,2,0],[0,12,5,1],[0,16,5,2],[0,20,8,6]];for(int i=0;i<fields.Length;i++)fields[i].CopyTo(b,68+8*i);b[100]=255;
+   I(str-4,namesBytes.Length);namesBytes.CopyTo(b,str);U(h+4,1);U(h+10,1);U(h+12,4);U(h+14,1);U(h+44,4);U(l+2,1);U(m,n);I(m+4,3);b[m+32]=(byte)stride;b[m+35]=1;
+   I(matOfs,offsets[0]);for(int i=0;i<4;i++){I(bone+4*i,offsets[i+1]);U(bt+4+2*i,i);}U(bt,1);U(bt+2,4);
+   for(int i=0;i<n;i++){int p=vb+i*stride;F(p,.1f);F(p+4,1.4f-.03f*i);F(p+8,.1f);b[p+12]=i==11?(byte)20:(byte)200;b[p+13]=i==11?(byte)235:(byte)55;b[p+16]=0;b[p+17]=2;b[p+20]=199;}
+   return (b,vb,ib,stride);
+ }
+ static void Main(){var f=Model();var original=(byte[])f.Bytes.Clone();var p=Physics();var patch=HairWeightDrape.Apply(f.Bytes,p,.20f);Check(patch.Vertices>0&&patch.Meshes==1&&patch.Eligible==11,"Child-anchored dominant strands selected");Check(original.SequenceEqual(f.Bytes),"Source untouched");Check(patch.Bytes.Length==original.Length,"Same topology and bytes length");
+  bool only=true,normalized=true;for(int i=0;i<original.Length;i++)if(original[i]!=patch.Bytes[i]&&(i<f.Vertex||i>=f.Index||(i-f.Vertex)%f.Stride<12||(i-f.Vertex)%f.Stride>=20))only=false;for(int i=0;i<12;i++){int o=f.Vertex+i*f.Stride+12;normalized&=patch.Bytes.Skip(o).Take(4).Sum(x=>(int)x)==255&&patch.Bytes[o+1]==original[o+1]&&patch.Bytes[o]>=original[o]*.8f;}
+  Check(only,"Only declared weight/index bytes changed");Check(normalized,"Exactly normalized, unrelated influences preserved, bounded transfer");Check(patch.Bytes.AsSpan(f.Vertex+11*f.Stride,f.Stride).SequenceEqual(original.AsSpan(f.Vertex+11*f.Stride,f.Stride)),"Head/front-dominated vertex untouched");Check(patch.Bytes.AsSpan(f.Vertex,f.Stride).SequenceEqual(original.AsSpan(f.Vertex,f.Stride)),"Top of region untouched");Check(patch.Bytes[f.Vertex+10*f.Stride+14]>patch.Bytes[f.Vertex+4*f.Stride+14],"Graduated lower-hair transfer");
+  Reject(()=>HairWeightDrape.Apply(f.Bytes,p,.41f),"Reject unsafe amount");Reject(()=>HairWeightDrape.Apply(f.Bytes,Physics(3)),"No front-group edits");Reject(()=>HairWeightDrape.Apply(f.Bytes,Physics(4,true)),"No pinned-node edits");Reject(()=>HairWeightDrape.Apply(Model(spine:"j_sebo_b").Bytes,p),"No missing-palette fallback");Reject(()=>HairWeightDrape.Apply(Model(mat:"mt_test_acc_a.mtrl").Bytes,p),"No accessory edits");Reject(()=>HairWeightDrape.Apply(f.Bytes[..100],p),"Reject truncated geometry");
+  var bad=(byte[])original.Clone();bad[f.Vertex+12]--;Reject(()=>HairWeightDrape.Apply(bad,p),"Reject unnormalized source");Console.WriteLine($"Hair drape: {checks} checks passed.");
+ }
+}
