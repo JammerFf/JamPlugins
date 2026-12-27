@@ -1,0 +1,67 @@
+using System.Numerics;
+using System.Text.Json.Nodes;
+using JTweaks.Hair;
+
+class HairBoneBroadcastTests
+{
+    static int checks;
+    static void Check(bool yes,string message){if(!yes)throw new Exception("FAIL "+message);checks++;Console.WriteLine("PASS "+message);}
+    static string Base(string x="0.03")=>"""
+    {"Frozen":false,"BodyPoses":[{"TimelineId":10,"SecondaryTimelineId":20,"Pose":[
+      {"BonePoseInfoId":{"BoneName":"j_asi_l","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0,"Y":VALUE,"Z":0},"Rotation":{"X":0,"Y":0,"Z":0,"W":1},"Scale":{"X":0,"Y":0,"Z":0}},"Propogate":3,"IK_Enabled":true,"IK_Type":0,"IK_Arg0":3,"IK_Arg1":8}]},
+      {"BonePoseInfoId":{"BoneName":"j_kami_a","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0,"Y":0.04,"Z":0},"Rotation":{"X":0,"Y":0,"Z":0,"W":1},"Scale":{"X":0,"Y":0,"Z":0}},"Propogate":3}]}]},
+      {"TimelineId":77,"SecondaryTimelineId":0,"Pose":[{"BonePoseInfoId":{"BoneName":"j_kami_a","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0.1,"Y":0,"Z":0}},"Propogate":1}]}]}],
+    "FacePoses":[{"TimelineId":5,"SecondaryTimelineId":0,"Pose":[]}],"MinionPoses":[],"AnimationSpeedMultiplier":0.9}
+    """.Replace("VALUE",x);
+    static HairBoneSyncFrame Frame(float move=.2f,float angle=52)=>new(123,10,20,0,
+        [new("j_kami_a",0,new(0,move,0),0),new("j_ex_h0001_a",2,Vector3.Zero,angle)]);
+    static string Tag(string json){if(!HairBoneBroadcastCodec.TryCompress(json,out var tag))throw new Exception("Cannot compress test fixture");return tag!;}
+    static JsonArray Active(JsonObject data)=>(JsonArray)data["BodyPoses"]![0]!["Pose"]!;
+    static JsonObject Parse(string data)=>(JsonObject)JsonNode.Parse(data)!;
+    static void Main(){
+        string original=Base();
+        Check(HairBoneBroadcastCodec.TryCompose(original,Frame(),out var composed)&&composed is not null,"Compose normal timeline-specific character pose");
+        var old=Parse(original);var result=Parse(composed!);
+        Check(JsonNode.DeepEquals(Active(old)[0],Active(result)[0]),"Manual foot stack, IK, position and rotation preserved exactly");
+        Check(JsonNode.DeepEquals(Active(old)[1]!["Stacks"]![0],Active(result)[1]!["Stacks"]![0])&&Active(result)[1]!["Stacks"]!.AsArray().Count==2,"Append to existing manual hair stack without overwriting");
+        Check(JsonNode.DeepEquals(old["BodyPoses"]![1],result["BodyPoses"]![1]),"Other timeline's manual hair pose is not touched");
+        Check(JsonNode.DeepEquals(old["FacePoses"],result["FacePoses"])&&JsonNode.DeepEquals(old["MinionPoses"],result["MinionPoses"])&&JsonNode.DeepEquals(old["AnimationSpeedMultiplier"],result["AnimationSpeedMultiplier"]),"Preserve face, minion and animation speed data");
+        Check(Active(result).Count==3&&Active(result)[2]!["BonePoseInfoId"]!["Partial"]!.GetValue<int>()==2&&Active(result)[2]!["BonePoseInfoId"]!["Slot"]!.GetValue<int>()==0,"Add verified custom root in its actual character partial");
+        var t=Active(result)[2]!["Stacks"]![0]!["Transform"]!;
+        Check(MathF.Abs(t["Rotation"]!["X"]!.GetValue<float>()-MathF.Sin(26*MathF.PI/180))<.00001f&&t["Scale"]!["X"]!.GetValue<int>()==0,"Quaternion is additive local X and scale unchanged");
+        Check(Active(result)[1]!["Stacks"]![1]!["Transform"]!["Position"]!["Y"]!.GetValue<float>()==.2f,"Model-space Hair A additive translation");
+        Check(HairBoneBroadcastCodec.TryCompose("{\"Frozen\":false}",Frame(),out var fresh)&&Parse(fresh!)["BodyPoses"]!.AsArray().Count==1,"Create only active body timeline when no manual pose");
+        Check(HairBoneBroadcastCodec.TryCompose("{\"Frozen\":false,\"CursedPose\":[]}",Frame(),out var cursed)&&Parse(cursed!)["CursedPose"]!.AsArray().Count==2&&Parse(cursed!)["BodyPoses"] is null,"Preserve global cursed-mode semantics");
+        Check(HairBoneBroadcastCodec.TryCompose(original,Frame(0,0),out var zero)&&zero==original,"Zero correction leaves original unchanged");
+        Check(HairBoneBroadcastCodec.TryCompose(original,Frame(.2001f,52.1f),out var quantized)&&quantized==composed,"Tiny sampled motion quantizes to stable payload");
+        Check(!HairBoneBroadcastCodec.TryCompose(original,Frame(.6f,52),out _)&&!HairBoneBroadcastCodec.TryCompose(original,Frame(.2f,140),out _),"Reject excess sampled position or rotation");
+        Check(!HairBoneBroadcastCodec.TryCompose(original,Frame() with{Edits=[new("j_asi_l",0,new(0,.1f,0),0)]},out _),"Reject non-hair edits");
+        Check(!HairBoneBroadcastCodec.TryCompose(original,Frame() with{Edits=[new("j_kami_a",2,new(0,.1f,0),0)]},out _),"Reject wrong hair parent partial");
+        Check(!HairBoneBroadcastCodec.TryCompose(original,Frame() with{Timeline=0,SecondaryTimeline=0},out _),"Reject unresolved body timeline");
+        Check(!HairBoneBroadcastCodec.TryBase("{\"Unknown\":123}",out _)&&!HairBoneBroadcastCodec.TryBase("{\"BodyPoses\":42}",out _),"Reject incompatible schema");
+        var compressed=Tag(composed!);
+        Check(HairBoneBroadcastCodec.TryDecompress(compressed,out var decoded)&&HairBoneBroadcastCodec.Equivalent(composed,decoded),"Base64 gzip round-trip matches LivePose schema");
+        Check(!HairBoneBroadcastCodec.TryDecompress(new string('a',HairBoneBroadcastCodec.MaxTag+1),out _)&&!HairBoneBroadcastCodec.TryDecompress("not a tag!",out _),"Reject oversized and malformed compressed data");
+
+        long now=0;string baseJson=original;string? liveTag=Tag(original);int sets=0,removes=0;
+        var publisher=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;sets++;},()=>{liveTag=null;removes++;},()=>now);
+        publisher.Tick(Frame());
+        Check(sets==1&&publisher.OwnsTag&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var first)&&HairBoneBroadcastCodec.Equivalent(first,composed),"Publish merged copy using current verified original tag");
+        now=100;publisher.Tick(Frame(.3f,45));Check(sets==1,"Bound broadcast frequency");
+        now=1100;publisher.Tick(Frame(.3f,45));Check(sets==2,"Broadcast changed offsets after rate limit");
+        now=2200;publisher.Tick(Frame(.3f,45));Check(sets==2,"Do not rebroadcast unchanged offsets");
+        baseJson=Base("0.07");now=3300;publisher.Tick(Frame(.3f,45));Check(sets==3&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var manualUpdate)&&JsonNode.DeepEquals(Active(Parse(baseJson))[0],Active(Parse(manualUpdate!))[0]),"Refresh existing manual foot pose while adding hair correction");
+        Check(publisher.Clear()&&sets==4&&!publisher.OwnsTag&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var restored)&&HairBoneBroadcastCodec.Equivalent(baseJson,restored),"Stop restores fresh authoritative manual pose");
+        now=4400;publisher.Tick(Frame());string otherTag=Tag(Base("0.11"));liveTag=otherTag;
+        Check(publisher.Clear()&&liveTag==otherTag&&!publisher.OwnsTag,"Never clear or overwrite tag replaced by another writer");
+        int prevSets=sets;now=5500;publisher.Tick(Frame());Check(sets==prevSets&&liveTag==otherTag,"Unknown or stale manual tag waits rather than being overwritten");
+        liveTag=null;now=6600;publisher.Tick(Frame());Check(sets==prevSets,"Do not publish while non-neutral manual data has not been published by LivePose");
+        baseJson="{\"Frozen\":false}";now=7700;publisher.Tick(Frame());
+        Check(sets==prevSets+1&&publisher.OwnsTag,"Neutral LivePose can publish hair-only data from absent tag");
+        Check(publisher.Clear()&&liveTag is null&&removes==1,"Neutral restore removes only owned tag");
+        baseJson=Base();liveTag=Tag(baseJson);now=8800;
+        var failing=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;throw new InvalidOperationException("simulated failure after write");},()=>liveTag=null,()=>now);
+        failing.Tick(Frame());Check(failing.OwnsTag,"Track attempted exact owned tag even if provider throws after writing");
+        Console.WriteLine($"Hair bone broadcast: {checks} offline checks passed.");
+    }
+}

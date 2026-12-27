@@ -13,6 +13,7 @@ public sealed record HairPreferences
     public bool FollowBack { get; init; }
     public bool LiveEnabled { get; init; }
     public bool SyncViaPlayerSync { get; init; } = true;
+    public bool BroadcastBones { get; init; }
 
     internal static HairPreferences? Read(string path)
     {

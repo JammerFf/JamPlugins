@@ -62,6 +62,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
     Vector3? smoothedLift;
     float? smoothedRed;
     long motionTick;
+    bool captureBroadcast;
+    HairBoneSyncFrame? broadcastFrame;
+    long nextBroadcastSample;
 
     readonly record struct PoseIdentity(nint Pose,nint Skeleton,nint Bones,nint Parents,nint Model,int Count);
     readonly record struct Identity(nint Actor,nint Draw,nint Skeleton,nint Partials,int Count,int HairPartial,PoseIdentity Body,PoseIdentity Hair);
@@ -706,6 +709,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 smoothedRed=HairMotionFilter.Angle(smoothedRed,angle,elapsed,settings.SmoothingSeconds,settings.IdleDeadband*200f,mode.ChainRotation,fading);
                 angle=smoothedRed.Value;
                 FrameRedOnly(syncedHair,syncedHairModel,angle);
+                if(captureBroadcast&&!remote)SampleBroadcast(offset,angle);
                 correctedBones+=parentCount;status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); local red/X {angle:+0.0;-0.0;0.0} deg, {owned.Count} root(s).";return;
             }
             float poseFactor=mode.SuppressProne&&frames.TryGetValue("j_sebo_c",out var upperFrame)&&frames.TryGetValue("j_sebo_b",out var lowerFrame)?HairPoseSolver.UprightChainFactor(upperFrame.Position-lowerFrame.Position):1;
@@ -716,6 +720,32 @@ internal sealed unsafe class HairLivePreview : IDisposable
             int chainCount=correctedBones;correctedBones=parentCount+chainCount;
             status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}) + {chainCount} custom chain bone(s).";
         }else{correctedBones=parentCount;status=$"{stage}: Hair A position-only {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); no custom chain rotation.";}
+    }
+    // Managed export snapshot: native correction itself is unchanged, and no local LivePose state is edited.
+    public void SetBroadcastCapture(bool enabled)
+    {
+        lock(gate){captureBroadcast=enabled&&!remote;if(!captureBroadcast){broadcastFrame=null;nextBroadcastSample=0;}}
+    }
+    public HairBoneSyncFrame? GetBroadcastFrame()
+    {
+        lock(gate)return running&&!remote&&hairALift is { Auto:true,BodyRelative:true,Combine:true,RedOnly:true }
+            &&broadcastFrame is { } frame&&Environment.TickCount64-frame.SampledAt<=750?frame:null;
+    }
+    void SampleBroadcast(Vector3 offset,float angle)
+    {
+        long now=Environment.TickCount64;if(now<nextBroadcastSample)return;nextBroadcastSample=now+200;
+        try{
+            if(hairALift is not { Auto:true,BodyRelative:true,Combine:true,RedOnly:true }||identity is not { } expected){broadcastFrame=null;return;}
+            var player=ResolvePlayer();if(player.Address!=expected.Actor){broadcastFrame=null;return;}
+            var character=(Character*)player.Address;
+            ushort main=character->Timeline.TimelineSequencer.GetSlotTimeline(0),upper=character->Timeline.TimelineSequencer.GetSlotTimeline(1);
+            // Verified base Hair A and verified custom roots only; no feet, body, face, scale or IK corrections.
+            var edits=new List<HairBoneBroadcastOffset>();
+            if(hairAOwned is not null)edits.Add(new("j_kami_a",0,offset,0));
+            foreach(var (index,name) in redRoots)if(owned.ContainsKey(name))
+                edits.Add(new(name,hairPartial,Vector3.Zero,angle));
+            broadcastFrame=new(objectId,main,upper,now,edits.ToArray());
+        }catch{broadcastFrame=null;} // Never let an optional transport interfere with local rendering.
     }
     void RestoreHairA(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
@@ -775,7 +805,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 }
             }catch(Exception e){log.Warning("Live hair restoration skipped ({Type}); the game will refresh its pose.",e.GetType().Name);}
         }
-        smoothedLift=null;smoothedRed=null;motionTick=0;
+        smoothedLift=null;smoothedRed=null;motionTick=0;broadcastFrame=null;nextBroadcastSample=0;
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
         chains=[];envelopes=null;stillValid=null;remoteActorAllowed=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
     }

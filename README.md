@@ -11,6 +11,7 @@ Some smol QoL tweaks for our smol indie company game!!
 - **Overlay Tool:** Layer and edit transparent body tattoo PNGs and normal maps, preview and export a local PMP, optionally bake to compatible Bibo+, Gen3/Eve and Gen2 female-body UVs. Requires Penumbra. (/jamoverlay or /xivkit overlay)
 - **Live Hair Correction (experimental):** One toggle applies adaptive correction to compatible back-hair rigs, remembers settings, and stays enabled after the window closes. Requires Penumbra. (/xivkit hair)
   - Optional **Sync via PlayerSync** uses SimpleHeels (API 2.4+) tags. Both players need XIVKit, SimpleHeels, PlayerSync, and enabled live hair correction/sync. Only matching synchronized hair assets are accepted; the receiver calculates corrections locally for up to four nearby paired characters. No separate server, pose streaming, or replacement of LivePose's pose data. End-to-end compatibility is experimental.
+  - Optional **Broadcast actual bone offsets via Heels LivePose** is a compatibility alternative to recipe sync. Recipients need Heels LivePose and PlayerSync, but not XIVKit. A rate-limited outgoing copy of the authoritative manual pose includes additive hair offsets only; saved poses are not edited. Remote motion may lag or look less smooth. Turn this option off to return to recipe sync.
 - [XIVKit GPLv3 license](XIVKit/LICENSE) · [Credits](XIVKit/THIRD-PARTY-NOTICES.md)
 
 

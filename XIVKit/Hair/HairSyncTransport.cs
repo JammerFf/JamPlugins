@@ -211,6 +211,12 @@ internal sealed class HairSyncTransport : IDisposable
         }
     }
 
+    // Compatibility mode must not publish the same correction as both a recipe and a pose.
+    internal bool LocalTagAbsent()
+    {
+        if(disposed||!framework.IsInFrameworkUpdateThread||!Available)return false;
+        try{return getTag.InvokeFunc(0,TagName) is null;}catch{return false;}
+    }
     internal void Clear()=>ClearCore(false);
     private void ClearCore(bool force)
     {

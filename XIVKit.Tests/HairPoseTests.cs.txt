@@ -18,7 +18,7 @@ class HairPoseTests
  static void Main(){
  var defaults=new HairPreferences().Normalized();
  Check(defaults.PostPhysics&&defaults.HairA&&defaults.Lift!.Auto&&defaults.Lift.BodyRelative&&defaults.Lift.Combine&&defaults.Lift.RedOnly&&defaults.Lift.SuppressProne,"Recommended live mode defaults enabled but no automatic run flag");
- var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
+ var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,BroadcastBones=true,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
  var json=System.Text.Json.JsonSerializer.Serialize(configured);
  var restored=System.Text.Json.JsonSerializer.Deserialize<HairPreferences>(json)!.Normalized();
  Check(restored==configured,"Saved control settings round-trip including disabled modes and slider values");

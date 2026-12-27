@@ -6,7 +6,7 @@ internal sealed partial class HairWindow
 {
     // Only opt-in, PSync-managed nearby players; no direct network traffic or LivePose tag writes.
     const int MaxRemoteSessions=HairPhysicsDispatcher.MaxRemoteSessions;
-    bool syncEnabled=true,syncWasActive,remoteJob;
+    bool syncEnabled=true,syncWasActive,remoteJob,broadcastBones;
     long nextSyncCheck,lastMembershipAt;
     int remoteCursor=2;
     HashSet<nint> managedAddresses=[];
@@ -49,7 +49,7 @@ internal sealed partial class HairWindow
         remoteSlots.Remove(index);
     }
     void StopRemotes(){foreach(var i in remoteSlots.Keys.ToArray())RemoveRemote(i);}
-    void DisposeSync(){StopRemotes();sync.Dispose();managedAddresses.Clear();}
+    void DisposeSync(){StopRemotes();boneSync.Dispose();sync.Dispose();managedAddresses.Clear();}
 
     void SyncTick()
     {
@@ -58,16 +58,24 @@ internal sealed partial class HairWindow
         if(!active){
             if(syncWasActive){syncWasActive=false;StopRemotes();managedAddresses.Clear();nextSyncCheck=0;}
             // Retry removing only our own tag if Heels was unavailable when we stopped.
-            if(now>=nextSyncCheck){nextSyncCheck=now+2000;sync.Tick(null);}
+            if(now>=nextSyncCheck){nextSyncCheck=now+2000;live.SetBroadcastCapture(false);boneSync.Clear();sync.Tick(null);}
             return;
         }
         if(now<nextSyncCheck)return;
         nextSyncCheck=now+500;syncWasActive=true;
         try{
             HairSyncPayload? wanted=null;
-            if(live.Running&&scanned is { } own)
+            live.SetBroadcastCapture(broadcastBones);
+            if(!broadcastBones&&live.Running&&scanned is { } own)
                 HairSyncPayload.TryCreate(own.ModelHash,own.HairHash,CurrentLiveSettings(),CurrentParentSettings(),out wanted);
-            sync.Tick(wanted);
+            if(broadcastBones){
+                sync.Tick(null); // Remove recipe first to avoid double-applying on XIVKit receivers.
+                HairBoneSyncFrame? frame=null;
+                if(sync.Available&&sync.LocalTagAbsent()&&live.GetBroadcastFrame() is { } sample&&objects.LocalPlayer is { } player&&(ulong)player.GameObjectId==sample.ObjectId)frame=sample;
+                boneSync.Tick(frame);
+            }else{
+                bool cleared=boneSync.Clear();sync.Tick(cleared?wanted:null);
+            }
             if(!sync.Available){StopRemotes();managedAddresses.Clear();syncStatus="PlayerSync: compatible Heels and PlayerSync required.";return;}
             managedAddresses=sync.ManagedAddresses().Where(a=>a!=0).ToHashSet();lastMembershipAt=now;
             if(PostPhysicsConflict()){StopRemotes();syncStatus="PlayerSync: receiving paused by posing plugin conflict.";return;}
@@ -101,9 +109,10 @@ internal sealed partial class HairWindow
                 remoteSlots.Add(i,slot);TryBindRemote(slot,now);
             }
             int count=remoteSlots.Values.Count(s=>s.Preview.Running);
-            syncStatus=$"PlayerSync: {(wanted is null?"not publishing (no compatible local correction)":"sharing enabled")}; {count}/{remoteSlots.Count} nearby recipe(s) active.";
+            syncStatus=broadcastBones?$"PlayerSync / LivePose: {boneSync.Status} {count}/{remoteSlots.Count} nearby recipe(s) active."
+                :$"PlayerSync: {(wanted is null?"not publishing (no compatible local correction)":"sharing enabled")}; {count}/{remoteSlots.Count} nearby recipe(s) active.";
         }catch(Exception e){
-            StopRemotes();managedAddresses.Clear();syncStatus="PlayerSync: sync paused; live local correction is unaffected.";
+            StopRemotes();boneSync.Clear();sync.Tick(null);managedAddresses.Clear();syncStatus="PlayerSync: sync paused; live local correction is unaffected.";
             nextSyncCheck=now+2000;log.Warning("Hair sync paused ({Type}).",e.GetType().Name);
         }
     }

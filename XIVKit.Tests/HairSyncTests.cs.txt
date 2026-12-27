@@ -110,6 +110,7 @@ internal static class HairSyncTests
         long clock=10000;
         using var transport=new HairSyncTransport(pi,fw,()=>clock);
         Check(transport.Available,"both supported IPC providers required");
+        Check(transport.LocalTagAbsent(),"Compatibility broadcast allowed only after local recipe is absent");
         Check(transport.ManagedAddresses().SequenceEqual(new nint[]{12,13}),"managed address set deduplicated and filtered");
         fw.IsInFrameworkUpdateThread=false;
         transport.Tick(a);
@@ -119,6 +120,7 @@ internal static class HairSyncTests
         Check(pi.Writes==0,"initial publish debounced");
         clock++;transport.Tick(a);
         Check(pi.Writes==1&&pi.Tags[0]==encoded,"only local recipe published after debounce");
+        Check(!transport.LocalTagAbsent(),"One output only: active recipe prevents compatibility broadcast");
         clock+=10000;transport.Tick(a);
         Check(pi.Writes==1,"unchanged recipe never resent");
         Check(HairSyncPayload.TryCreate(model,phyb,settings with{Clearance=.080f},lift,out var b),"second recipe valid");
@@ -128,6 +130,7 @@ internal static class HairSyncTests
         Check(pi.Writes==2&&pi.Tags[0]==b!.Encode(),"stable changed recipe published");
         transport.Tick(null);
         Check(pi.Removals==1&&!pi.Tags.ContainsKey(0),"stop clears tag immediately");
+        Check(transport.LocalTagAbsent(),"Compatibility broadcast re-enabled after verified recipe removal");
         transport.Tick(null);clock+=2000;transport.Tick(null);
         Check(pi.Removals==1,"stopped transport avoids redundant removal");
         pi.Tags[2]=encoded;

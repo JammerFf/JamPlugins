@@ -1,0 +1,15 @@
+$ErrorActionPreference='Stop'
+[void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'Microsoft.CodeAnalysis.dll'))
+[void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'Microsoft.CodeAnalysis.CSharp.dll'))
+$refs=[Collections.Generic.List[Microsoft.CodeAnalysis.MetadataReference]]::new()
+foreach($f in Get-ChildItem (Join-Path $PSHOME 'ref') -Filter '*.dll'){$refs.Add([Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile($f.FullName))}
+$trees=[Collections.Generic.List[Microsoft.CodeAnalysis.SyntaxTree]]::new()
+foreach($f in @('HairBoneBroadcastTests.cs.txt','../XIVKit/Hair/HairBoneBroadcastCodec.cs','../XIVKit/Hair/HairBoneBroadcastPublisher.cs')){$trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText((Join-Path $PSScriptRoot $f))))}
+$trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText('global using System; global using System.IO; global using System.Linq; global using System.Collections.Generic;'))
+$c=[Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create('HairBoneBroadcastTests',$trees,$refs,[Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions]::new([Microsoft.CodeAnalysis.OutputKind]::ConsoleApplication).WithNullableContextOptions([Microsoft.CodeAnalysis.NullableContextOptions]::Enable))
+$out=Join-Path $PSScriptRoot '../artifacts/HairBoneBroadcastTests-compiled';[IO.Directory]::CreateDirectory($out)|Out-Null
+$dll=Join-Path $out 'HairBoneBroadcastTests.dll';$stream=[IO.File]::Open($dll,[IO.FileMode]::Create)
+try{$r=$c.Emit($stream);$r.Diagnostics|Where-Object Severity -in 'Warning','Error'|ForEach-Object ToString;if(!$r.Success){throw 'Tests failed to compile.'}}finally{$stream.Dispose()}
+[IO.File]::WriteAllText((Join-Path $out 'HairBoneBroadcastTests.runtimeconfig.json'),'{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}')
+& dotnet $dll
+if($LASTEXITCODE -ne 0){throw 'Hair bone broadcast tests failed.'}

@@ -21,6 +21,7 @@ internal sealed partial class HairWindow : IDisposable
     readonly HairLivePreview live;
     readonly HairPhysicsDispatcher dispatcher;
     readonly HairSyncTransport sync;
+    readonly HairBoneBroadcastTransport boneSync;
     readonly IDalamudPluginInterface pluginInterface;
     readonly ICallGateSubscriber<bool> enabled;
     readonly ICallGateSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]> resources;
@@ -65,7 +66,7 @@ internal sealed partial class HairWindow : IDisposable
 
     public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
     {
-        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);
+        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);boneSync=new(pi,framework);
         preferencePath=Path.Combine(pi.GetPluginConfigDirectory(),"hair-preferences.json");
         HairPreferences? preferences=null;
         try{preferences=HairPreferences.Read(preferencePath);}catch(Exception e){log.Warning("Could not read hair preferences ({Type}); using defaults.",e.GetType().Name);}
@@ -220,7 +221,7 @@ internal sealed partial class HairWindow : IDisposable
     HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra,liveSmooth,liveIdleDeadband);
     HairPoseSolver.HairALiftSettings CurrentLiftSettings()=>new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne);
     HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?CurrentLiftSettings():null;
-    HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,LiveEnabled=requested,SyncViaPlayerSync=syncEnabled};
+    HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,LiveEnabled=requested,SyncViaPlayerSync=syncEnabled,BroadcastBones=broadcastBones};
     void LoadPreferences(HairPreferences p)
     {
         var pose=p.Pose!;var lift=p.Lift!;
@@ -230,7 +231,7 @@ internal sealed partial class HairWindow : IDisposable
         liveHairALift=lift.Amount;liveHairAAuto=lift.Auto;liveHairABack=lift.BodyRelative;liveHairACombine=lift.Combine;
         liveCombinedStrength=lift.ChainStrength;liveCombinedMove=lift.ChainMove;liveCombinedTurn=lift.ChainRotation;
         liveRedOnly=lift.RedOnly;liveReverseRed=lift.ReverseRed;liveSuppressProne=lift.SuppressProne;
-        livePostPhysics=p.PostPhysics;liveHairA=p.HairA;liveMesh=p.Mesh;followBack=p.FollowBack;requested=p.LiveEnabled;syncEnabled=p.SyncViaPlayerSync;
+        livePostPhysics=p.PostPhysics;liveHairA=p.HairA;liveMesh=p.Mesh;followBack=p.FollowBack;requested=p.LiveEnabled;syncEnabled=p.SyncViaPlayerSync;broadcastBones=p.BroadcastBones;
     }
     void RememberPreferences(bool flush=false)
     {
@@ -343,6 +344,10 @@ internal sealed partial class HairWindow : IDisposable
             ImGui.TextWrapped(live.Running?live.Status:requested?"Enabled; "+status:"Disabled. Enable to automatically scan compatible hair.");
             ImGui.TextDisabled("Keeps running when this window is closed. Automatically resumes for compatible appearances.");
             if(ImGui.Checkbox("Sync via PlayerSync (both players need XIVKit)",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
+            if(syncEnabled){
+                if(ImGui.Checkbox("Broadcast actual bone offsets via Heels LivePose (experimental)",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
+                if(broadcastBones)ImGui.TextWrapped("Friends need compatible Heels LivePose and PlayerSync, not XIVKit. Sends sampled hair offsets alongside your manual pose data; remote motion may be less smooth.");
+            }
             if(requested&&syncEnabled)ImGui.TextDisabled(syncStatus);
             if(requested&&!live.Running&&!busy&&ImGui.Button("Retry / rescan")){autoGate.Reset();nextAutoCheck=0;}
             ImGui.BeginDisabled(busy);
@@ -356,7 +361,7 @@ internal sealed partial class HairWindow : IDisposable
                     if(running)ImGui.TextWrapped("Sliders update live. Stop correction to change mode checkboxes.");
                     ImGui.TextDisabled("Live settings are remembered automatically.");
                     if(requested&&syncEnabled&&remoteSlots.Count>0&&ImGui.Button("Retry paused synced hair")){foreach(var slot in remoteSlots.Values)if(!slot.Preview.Running)slot.Gate.Reset();nextSyncCheck=0;}
-                    ImGui.BeginDisabled(running);if(ImGui.Button("Reset live settings to defaults")){LoadPreferences((new HairPreferences(){LiveEnabled=requested,FollowBack=followBack,SyncViaPlayerSync=syncEnabled}).Normalized());autoGate.Reset();nextAutoCheck=0;}ImGui.EndDisabled();
+                    ImGui.BeginDisabled(running);if(ImGui.Button("Reset live settings to defaults")){LoadPreferences((new HairPreferences(){LiveEnabled=requested,FollowBack=followBack,SyncViaPlayerSync=syncEnabled,BroadcastBones=broadcastBones}).Normalized());autoGate.Reset();nextAutoCheck=0;}ImGui.EndDisabled();
                     ModeCheckbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
                     if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
                     ModeCheckbox("Hair A lift (experimental)",ref liveHairA);
