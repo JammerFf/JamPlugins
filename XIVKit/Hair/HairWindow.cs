@@ -53,7 +53,7 @@ internal sealed partial class HairWindow : IDisposable
     string status="Scan your current hairstyle.";
     string[] variantNotes=[];
     record Snapshot(ushort Player,ulong ObjectId,Guid Collection,string Hair,string Body,string Model,string HairSource,string BodySource,string ModelSource);
-    record Scan(Snapshot Snapshot,HairCollision.Summary Summary,string HairHash,string BodyHash,string ModelHash,string ReferenceHash,bool StockBody,HairPoseSolver.Chain[] LiveChains,HairMeshClearance.Sample[] MeshSamples,string[] ModelBones,HairMeshClearance.Sample[] ParentSamples);
+    record Scan(Snapshot Snapshot,HairCollision.Summary Summary,string HairHash,string BodyHash,string ModelHash,string ReferenceHash,bool StockBody,HairPoseSolver.Chain[] LiveChains,HairMeshClearance.Sample[] MeshSamples,string[] ModelBones,HairMeshClearance.Sample[] ParentSamples,string? MeshError,string? ParentSampleError);
     Scan? scanned;
     Guid? active;
     Snapshot? previewSnapshot;
@@ -167,11 +167,11 @@ internal sealed partial class HairWindow : IDisposable
         var (h,b,m)=await ReadAll(s);var names=HairCollision.ModelBones(m);var summary=HairCollision.Inspect(h,names);
         byte[] reference=b;bool stock=false;
         if(checkStatic&&summary.MovingNodes>0){(reference,stock)=await BodyReference(s,b);_=HairCollision.Apply(h,reference,names,HairCollision.DefaultRadius,HairCollision.DefaultPadding,true);}
-        HairPoseSolver.Chain[] chains=[];HairMeshClearance.Sample[] samples=[];
-        try{chains=HairLivePreview.BuildChains(h,names);if(chains.Length>0)samples=HairMeshClearance.Read(m,chains.SelectMany(c=>c.NamedBones).Distinct());}catch(InvalidDataException){}
+        HairPoseSolver.Chain[] chains=[];HairMeshClearance.Sample[] samples=[];string? meshError=null,parentError=null;
+        try{chains=HairLivePreview.BuildChains(h,names);if(chains.Length>0)samples=HairMeshClearance.Read(m,chains.SelectMany(c=>c.NamedBones).Distinct());}catch(InvalidDataException e){meshError=e.Message;}
         HairMeshClearance.Sample[] parentSamples=[];
-        try{var targets=names.Where(n=>n.StartsWith("j_kami_",StringComparison.Ordinal)).Concat(chains.SelectMany(c=>c.NamedBones)).Distinct().Take(64).ToArray();if(targets.Length>0)parentSamples=HairMeshClearance.Read(m,targets,96,.08f);}catch(InvalidDataException){}
-        return new Scan(s,summary,Hash(h),Hash(b),Hash(m),Hash(reference),stock,chains,samples,names,parentSamples);
+        try{var targets=names.Where(n=>n.StartsWith("j_kami_",StringComparison.Ordinal)).Concat(chains.SelectMany(c=>c.NamedBones)).Distinct().Take(64).ToArray();if(targets.Length>0)parentSamples=HairMeshClearance.Read(m,targets,96,.08f);}catch(InvalidDataException e){parentError=e.Message;}
+        return new Scan(s,summary,Hash(h),Hash(b),Hash(m),Hash(reference),stock,chains,samples,names,parentSamples,meshError,parentError);
     }
     void StartScan()
     {
@@ -289,7 +289,10 @@ internal sealed partial class HairWindow : IDisposable
                         if(found.LiveChains.Length==0)throw new InvalidOperationException("No compatible back-hair chain was detected.");
                         var settings=CurrentLiveSettings();var hairA=CurrentParentSettings();var post=livePostPhysics;var useMesh=hairA is null?liveMesh:hairA.Auto;
                         var samples=useMesh?(hairA is not null?found.ParentSamples:found.MeshSamples):null;
-                        if(useMesh&&(samples is null||samples.Length==0))throw new InvalidOperationException("No compatible mesh samples. Disable mesh clearance and retry.");
+                        if(useMesh&&(samples is null||samples.Length==0)){
+                            string? reason=hairA is not null?found.ParentSampleError:found.MeshError;
+                            throw new InvalidOperationException((reason is null?"No compatible weighted mesh samples.":$"Mesh scan: {reason}")+(hairA is not null?" Try disabling automatic minimum lift.":" Try disabling mesh clearance."));
+                        }
                         if(post&&PostPhysicsConflict())throw new InvalidOperationException("Disable LivePose and Brio before testing post-physics correction, then retry.");
                         live.Start(s.Player,s.ObjectId,found.LiveChains,settings,()=>LiveValid(found)&&(!post||!PostPhysicsConflict()),samples,post,hairA,found.ModelBones);
                         lastStarted=true;startedAt=Environment.TickCount64;status="Live correction active.";

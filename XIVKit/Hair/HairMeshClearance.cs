@@ -100,6 +100,10 @@ public static class HairMeshClearance
             Span<int> si=stackalloc int[8];Span<int> sw=stackalloc int[8];
             for(int j=first;j<first+count;j++){
                 int mo=checked(mt+36*j),n=U(b,mo),ni=I(b,mo+4),start=I(b,mo+16),bt=U(b,mo+14);
+                // Optional mesh parts may retain a declaration, palette or unused vertices.
+                // With no indexed triangles there is nothing to sample. Still reject malformed
+                // index spans, including nonempty indices on a mesh without vertices.
+                if(ni==0){Check((long)start*2<=ix,"Empty hair mesh index start is out of bounds.");continue;}
                 Check(n>0&&ni is >0 and <=600000&&ni%3==0&&((long)start+ni)*2<=ix);
                 total=checked(total+n);Check(total<=MaxTotalVertices,"Hair mesh exceeds the bounded sampling size.");
                 // BoneTableIndex 255 marks an unskinned mesh. Do not assign named influences to it.
