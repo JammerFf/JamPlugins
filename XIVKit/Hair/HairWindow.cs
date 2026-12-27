@@ -219,7 +219,12 @@ internal sealed partial class HairWindow : IDisposable
         if(disposed||scanned!=expected)return false;
         try{return active is not null?StillActive():Capture()==expected.Snapshot;}catch{return false;}
     }
-    bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(p.InternalName,"Brio",StringComparison.OrdinalIgnoreCase)));
+    static bool IsPosingConflict(string name)=>string.Equals(name,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(name,"Brio",StringComparison.OrdinalIgnoreCase);
+    bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&IsPosingConflict(p.InternalName));
+    string PosingConflictGuidance(){
+        var names=pluginInterface.InstalledPlugins.Where(p=>p.IsLoaded&&IsPosingConflict(p.InternalName)).Select(p=>string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)?"standalone LivePose":"Brio").Distinct().ToArray();
+        return "Disable "+(names.Length==0?"standalone LivePose or Brio":string.Join(" and ",names))+" in /xlplugins; keep Simple Heels enabled.";
+    }
     HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra,liveSmooth,liveIdleDeadband);
     HairPoseSolver.HairALiftSettings CurrentLiftSettings()=>new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne);
     HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?CurrentLiftSettings():null;
@@ -243,12 +248,12 @@ internal sealed partial class HairWindow : IDisposable
         try{current.Write(preferencePath);savedPreferences=current;}
         catch(Exception e){preferenceSaveAt=now+5000;log.Warning("Could not save hair preferences ({Type}).",e.GetType().Name);status="Hair settings apply for now, but could not be saved.";}
     }
-    internal void DrawLiveToggle(string label)
+    internal void DrawLiveToggle(string label,bool enableSyncWhenStarting=false)
     {
         bool wanted=requested;
         // Never block the emergency off switch just because a background scan is running.
         ImGui.BeginDisabled(!requested&&busy);
-        if(ImGui.Checkbox(label,ref wanted))SetRequested(wanted);
+        if(ImGui.Checkbox(label,ref wanted)){syncEnabled=HairPreferences.SyncForLiveToggle(syncEnabled,wanted,enableSyncWhenStarting);nextSyncCheck=0;SetRequested(wanted);}
         ImGui.EndDisabled();
     }
     void SetRequested(bool value)
@@ -282,7 +287,7 @@ internal sealed partial class HairWindow : IDisposable
         if(now<nextAutoCheck)return;nextAutoCheck=now+500;
         try{
             if(lastStarted){lastStarted=false;autoGate.Failed(HairAutoGate<Snapshot>.IsTransient(live.Status),now);status=live.Status;}
-            if(livePostPhysics&&PostPhysicsConflict()){autoGate.Reset();status="Waiting for conflicting posing plugins to be disabled.";return;}
+            if(livePostPhysics&&PostPhysicsConflict()){autoGate.Reset();status="Paused. "+PosingConflictGuidance();return;}
             // Live correction is local-only; static previews must be cleared before it begins.
             if(active is not null){Clear();scanned=null;autoGate.Reset();return;}
             var s=Capture();
@@ -303,7 +308,7 @@ internal sealed partial class HairWindow : IDisposable
                             string? reason=hairA is not null?found.ParentSampleError:found.MeshError;
                             throw new InvalidOperationException((reason is null?"No compatible weighted mesh samples.":$"Mesh scan: {reason}")+(hairA is not null?" Try disabling automatic minimum lift.":" Try disabling mesh clearance."));
                         }
-                        if(post&&PostPhysicsConflict())throw new InvalidOperationException("Disable LivePose and Brio before testing post-physics correction, then retry.");
+                        if(post&&PostPhysicsConflict())throw new InvalidOperationException(PosingConflictGuidance());
                         live.Start(s.Player,s.ObjectId,found.LiveChains,settings,()=>LiveValid(found)&&(!post||!PostPhysicsConflict()),samples,post,hairA,found.ModelBones);
                         lastStarted=true;startedAt=Environment.TickCount64;status="Live correction active.";
                     });
@@ -355,19 +360,19 @@ internal sealed partial class HairWindow : IDisposable
         if(ImGui.Begin("Hair Correction##XIVKitHair",ref show)){
             DrawLiveToggle("Live hair correction");
             ImGui.TextWrapped(live.Running?live.Status:requested?"Enabled; "+status:"Disabled. Enable to automatically scan compatible hair.");
-            ImGui.TextDisabled("Keeps running when this window is closed. Automatically resumes for compatible appearances.");
-            if(ImGui.Checkbox("Sync via PlayerSync",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
+            ImGui.TextWrapped("Stays on when this window is closed. Automatically resumes for compatible hair.");
+            if(ImGui.Checkbox("Smooth XIVKit sync via PlayerSync",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
             if(syncEnabled){
-                if(ImGui.Checkbox("Broadcast actual bone offsets via Heels LivePose (compatibility)",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
+                if(ImGui.Checkbox("Sync fallback for non-XIVKit pairs",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
                 if(broadcastBones){
-                    if(ImGui.Checkbox("Prefer smooth XIVKit sync when possible",ref preferSmoothSync)){RememberPreferences(true);nextSyncCheck=0;}
+                    if(ImGui.Checkbox("Prefer smooth sync with XIVKit users (requires LivePose patch)",ref preferSmoothSync)){RememberPreferences(true);nextSyncCheck=0;}
                     float cm=broadcastIdleDeadband*100f;
                     if(ImGui.SliderFloat("Broadcast idle sway suppression (cm)",ref cm,0,5,"%.1f",ImGuiSliderFlags.AlwaysClamp)){broadcastIdleDeadband=cm/100f;RememberPreferences();}
-                    ImGui.TextWrapped("Higher values ignore more minor hair movements in compatibility broadcasts only (0 = off). Friends without XIVKit use bounded LivePose snapshots. Smooth mode is preferred separately for each XIVKit friend with the compatible LivePose patch. Other friends receive normal snapshots.");
+                    ImGui.TextWrapped("Fallback uses Heels LivePose snapshots. Patched XIVKit friends use smooth local correction when preferred; other friends receive snapshots. Higher sway suppression ignores small fallback updates.");
                 }
-                else ImGui.TextWrapped("Smooth sync: friends with XIVKit and live hair sync enabled render your correction locally, without broadcasting continuous bone updates.");
+                else ImGui.TextWrapped("Other XIVKit users with sync enabled see smooth local correction.");
             }
-            if(requested&&syncEnabled)ImGui.TextDisabled(syncStatus);
+            if(requested&&syncEnabled)ImGui.TextWrapped(syncStatus);
             patchInstaller.Draw();
             if(requested&&!live.Running&&!busy&&ImGui.Button("Retry / rescan")){autoGate.Reset();nextAutoCheck=0;}
             ImGui.BeginDisabled(busy);
@@ -383,7 +388,7 @@ internal sealed partial class HairWindow : IDisposable
                     if(requested&&syncEnabled&&remoteSlots.Count>0&&ImGui.Button("Retry paused synced hair")){foreach(var slot in remoteSlots.Values)if(!slot.Preview.Running)slot.Gate.Reset();nextSyncCheck=0;}
                     ImGui.BeginDisabled(running);if(ImGui.Button("Reset live settings to defaults")){LoadPreferences((new HairPreferences(){LiveEnabled=requested,FollowBack=followBack,SyncViaPlayerSync=syncEnabled,BroadcastBones=broadcastBones}).Normalized());autoGate.Reset();nextAutoCheck=0;}ImGui.EndDisabled();
                     ModeCheckbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
-                    if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
+                    if(livePostPhysics)ImGui.TextWrapped("Disable standalone LivePose and Brio; Simple Heels can stay enabled. The native hook runs only during correction and refuses unsupported game versions or unsafe callback threads. Stop if anything jitters.");
                     ModeCheckbox("Hair A lift (experimental)",ref liveHairA);
                     if(liveHairA){
                         ImGui.TextWrapped("Lift the verified standard Hair A bone and its hair-only descendants without rotating Hair A. Optional combined mode also adjusts the custom physics chain. Clear manual offsets first.");
@@ -426,50 +431,7 @@ internal sealed partial class HairWindow : IDisposable
                     if(!running&&tuningChanged){autoGate.Reset();nextAutoCheck=0;}
                     if(live.Running)ImGui.TextDisabled($"Corrected bones: {live.CorrectedBones}");
                 }
-                if(ImGui.CollapsingHeader("Static physics preview / export (optional)")){
-                    ImGui.TextWrapped("Static PMP export is independent of live correction and cannot recreate the adaptive solver. Preview is restricted to an individual collection.");
-                    if(!requested)ImGui.TextWrapped(status);
-                    ImGui.BeginDisabled(requested);
-                    if(ImGui.Button("Scan for static preview"))StartScan();
-                    if(scanned is { } scan){
-                    ImGui.TextWrapped($"Detected {scan.Summary.Chains} rigged chain(s), {scan.Summary.MovingNodes} movable nodes.");
-                    ImGui.BeginDisabled(scan.Summary.BackAnchors==0);ImGui.Checkbox("Follow back (strengthen spine springs)",ref followBack);ImGui.EndDisabled();
-                    ImGui.BeginDisabled(scan.Summary.MovingNodes==0);if(ImGui.Button("Preview on character"))Preview();ImGui.EndDisabled();
-                    ImGui.SameLine();ImGui.BeginDisabled(active is null);if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed hair preview",".pmp","Hair Collision Fix",".pmp",(ok,p)=>{if(ok)Save(p);});ImGui.EndDisabled();
-                    ImGui.TextDisabled(Path.GetFileName(scan.Snapshot.Hair));ImGui.TextWrapped($"Existing torso-related shapes in hair physics: {scan.Summary.ExistingTorsoShapes}.");
-                    ImGui.SliderFloat("Torso radius (m)",ref radius,.06f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Extra clearance (m)",ref padding,0,.04f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.Checkbox("Continuous collision",ref continuous);
-                    ImGui.BeginDisabled(!followBack||scan.Summary.BackAnchors==0);
-                    ImGui.SliderFloat("Back hold multiplier",ref backHold,1f,20f,"%.1fx",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.Checkbox("Extend collision to lower back",ref lowerBack);
-                    ImGui.EndDisabled();
-                    if(ImGui.Button("Reset recommended settings")){radius=HairCollision.DefaultRadius;padding=HairCollision.DefaultPadding;continuous=true;followBack=false;backHold=6f;lowerBack=true;segmentCapsules=widerSwing=reduceAnimationPull=lighterHair=moreSolverPasses=releaseFixedLength=pinExistingAnchor=false;drapeWeights=false;drapeAmount=.20f;}
-                    if(ImGui.TreeNode("Mesh drape weight fallback (experimental)")){
-                        ImGui.TextWrapped("Rebalance a small portion of verified back-hair weights toward an existing spine bone. This is a separate model preview, not a new rig. Try independently of live correction.");
-                        ImGui.Checkbox("Drape weights toward spine",ref drapeWeights);
-                        ImGui.BeginDisabled(!drapeWeights);ImGui.SliderFloat("Weight transfer",ref drapeAmount,.05f,.40f,"%.2f",ImGuiSliderFlags.AlwaysClamp);ImGui.EndDisabled();
-                        ImGui.TreePop();
-                    }
-                    if(ImGui.TreeNode("Native physics experiments")){
-                        ImGui.TextWrapped("Optional isolated tests. Enable one at a time and press Preview. The original spring/collision mode is unchanged when all are off.");
-                        ImGui.Checkbox("Collide along whole segments",ref segmentCapsules);
-                        ImGui.Checkbox("Allow wider bending",ref widerSwing);
-                        ImGui.Checkbox("Reduce animation pull",ref reduceAnimationPull);
-                        ImGui.Checkbox("Lighter hair (less gravity)",ref lighterHair);
-                        ImGui.Checkbox("More solver passes",ref moreSolverPasses);
-                        ImGui.Checkbox("Allow chain length adjustment",ref releaseFixedLength);
-                        ImGui.Checkbox("Pin an existing back anchor (rigid test)",ref pinExistingAnchor);
-                        if(ImGui.Button("Reset native experiments")){segmentCapsules=widerSwing=reduceAnimationPull=lighterHair=moreSolverPasses=releaseFixedLength=pinExistingAnchor=false;}
-                        if(releaseFixedLength||pinExistingAnchor)ImGui.TextWrapped("Rigid pin or released length may cause stretching. Test separately; clear if it looks worse.");
-                        foreach(var note in variantNotes)ImGui.TextWrapped(note);
-                        ImGui.TreePop();
-                    }
-                    ImGui.TextWrapped("Torso is an approximate capsule. Shoulder and neck shapes use the active body physics where compatible. Too much clearance can make hair float; try a smaller radius.");
-                    }
-                    if(active is not null&&ImGui.Button("Clear preview"))Run(async()=>await framework.RunOnFrameworkThread(()=>{Clear();status="Original hair physics restored.";}));
-                    ImGui.EndDisabled();
-                }
+                // Static physics experiments are not exposed in the live correction UI.
             ImGui.EndDisabled();dialogs.Draw();
         }ImGui.End();RememberPreferences();if(!show)TryClose();
     }

@@ -454,7 +454,7 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenSeam()
     {
-        if (!configuration.SeamFixEnabled) { Print("Enable Seam Fix (testing) in /xivkit first."); return; }
+        if (!configuration.SeamFixEnabled) { Print("Enable Seam Fix (experimental) in /xivkit first."); return; }
         try { (seamWindow ??= createSeamWindow()).Toggle(); }
         catch (Exception ex) { log.Warning("Seam Fix unavailable ({Type}).", ex.GetType().Name); Print("Could not open Seam Fix."); }
     }
@@ -592,7 +592,7 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.Spacing();
         bool seamEnabled = configuration.SeamFixEnabled;
         ImGui.BeginDisabled(seamWindow?.Busy == true);
-        if (ImGui.Checkbox("Seam Fix (testing)", ref seamEnabled))
+        if (ImGui.Checkbox("Seam Fix (experimental)", ref seamEnabled))
         {
             if (seamEnabled || seamWindow is null || seamWindow.TryClose())
             {
@@ -606,9 +606,9 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.BeginDisabled(!configuration.SeamFixEnabled);
         if (ImGui.Button("Open##SeamFix")) OpenSeam();
         ImGui.EndDisabled();
-        DrawFeatureDescription("Match face and body neck textures, preview and save a local PMP. Requires Penumbra. (/xivkit seam)");
+        DrawFeatureDescription("Match face and body neck textures, preview and save a local PMP. Works best on modded body + sculpt. Requires Penumbra. (/xivkit seam)");
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        if(hairWindow is not null)hairWindow.DrawLiveToggle("Live hair correction");
+        if(hairWindow is not null)hairWindow.DrawLiveToggle("Live hair correction",enableSyncWhenStarting:true);
         else ImGui.TextDisabled("Live hair correction unavailable.");
         ImGui.SameLine();
         if (ImGui.Button("Configure##HairCollision")) OpenHair();

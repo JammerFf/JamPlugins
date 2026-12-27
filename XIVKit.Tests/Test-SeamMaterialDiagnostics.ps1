@@ -1,5 +1,5 @@
 # Synthetic materials only. No installed mod, game, or user data is accessed.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.73'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.74'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
 $script:checks=0

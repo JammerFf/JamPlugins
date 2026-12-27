@@ -17,6 +17,10 @@ class HairPoseTests
  static bool Near(Vector3 a,Vector3 b,float tol=.0001f)=>Vector3.Distance(a,b)<tol;
  static void Main(){
  var defaults=new HairPreferences().Normalized();
+ Check(!defaults.LiveEnabled&&defaults.SyncViaPlayerSync&&!defaults.BroadcastBones,"Hair stays opt-in; smooth sync selected by default, fallback off");
+ Check(HairPreferences.SyncForLiveToggle(false,true,true),"Main feature checkbox enables smooth sync when starting");
+ Check(!HairPreferences.SyncForLiveToggle(false,true,false),"Window toggle respects explicit sync opt-out");
+ Check(!HairPreferences.SyncForLiveToggle(false,false,true)&&HairPreferences.SyncForLiveToggle(true,false,true),"Stopping correction preserves the sync preference");
  Check(defaults.PostPhysics&&defaults.HairA&&defaults.Lift!.Auto&&defaults.Lift.BodyRelative&&defaults.Lift.Combine&&defaults.Lift.RedOnly&&defaults.Lift.SuppressProne,"Recommended live mode defaults enabled but no automatic run flag");
  var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,BroadcastBones=true,BroadcastIdleDeadband=.025f,PreferSmoothSync=false,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
  var json=System.Text.Json.JsonSerializer.Serialize(configured);

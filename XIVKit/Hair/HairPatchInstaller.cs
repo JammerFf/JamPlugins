@@ -144,7 +144,7 @@ internal sealed class HairPatchInstaller:IDisposable
     internal void Draw()
     {
         if(disposed)return;
-        if(!ImGui.CollapsingHeader("LivePose filter installation (optional)"))return;
+        if(!ImGui.CollapsingHeader("LivePose patch installer"))return;
         long now=clock();
         if(now>=nextObserve){nextObserve=now+2000;try{
             var p=Matching();if(p is null)observed="Requires installed Simple Heels "+HairPatchFile.Version+" (original repository).";

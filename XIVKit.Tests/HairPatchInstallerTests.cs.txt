@@ -73,6 +73,17 @@ internal static class HairPatchInstallerTests {
   Click(autoInstaller,"Install filter automatically");autoInstaller.MarkHairPaused();autoInstaller.Tick();now+=21000;autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash&&commandCalls.Count==5,"Refused/timed-out unload leaves DLL untouched and falls back to manual mode");
   autoPi.Plugin.IsLoaded=false;autoPi.Api=false;autoPi.Event(PluginListInvalidationKind.Unloaded);now+=1200;autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Late unload after automatic timeout cannot silently install");
   Click(autoInstaller,"Cancel");autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash&&commandCalls.Count==6&&commandCalls[^1]=="/xlenableplugintemp SimpleHeels","Cancelling temporary cycle requests original plugin re-enable without patching");
+  // Simulate a later Simple Heels version alongside the old, verified backup.
+  string newer=Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(target)!)!,"0.11.1.15","LivePose.dll");
+  Directory.CreateDirectory(Path.GetDirectoryName(newer)!);File.WriteAllText(newer,"newer version fixture");
+  string config=Path.Combine(root,"SimpleHeels.json");File.WriteAllText(config,"unchanged configuration fixture");
+  var newerPi=new IDalamudPluginInterface();newerPi.Plugin.Version=new Version("0.11.1.15");
+  var newerCommands=new List<string>();
+  using var newerInstaller=new HairPatchInstaller(newerPi,fw,()=>now,roaming,local,payload,cmd=>{newerCommands.Add(cmd);return true;},_=>true);
+  foreach(var label in new[]{"Install filter automatically","Restore original automatically","Prepare filter install","Prepare restore original"}){
+      Click(newerInstaller,label);newerInstaller.MarkHairPaused();newerInstaller.Tick();
+      Check(!newerInstaller.PauseHair&&newerCommands.Count==0&&File.ReadAllText(newer)=="newer version fixture"&&Hash()==HairPatchFile.OriginalHash&&HairPatchFile.Hash(backup)==HairPatchFile.OriginalHash&&File.ReadAllText(config)=="unchanged configuration fixture","Newer Heels version refuses "+label+" without changes");
+  }
   Console.WriteLine($"Hair patch installer: {checks} offline checks passed.");return 0;
  }
 }

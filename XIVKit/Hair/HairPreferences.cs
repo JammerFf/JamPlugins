@@ -17,6 +17,8 @@ public sealed record HairPreferences
     public float BroadcastIdleDeadband { get; init; } = .01f;
     public bool PreferSmoothSync { get; init; } = true;
 
+    internal static bool SyncForLiveToggle(bool current,bool enabled,bool fromFeatureMenu)=>current||(enabled&&fromFeatureMenu);
+
     internal static HairPreferences? Read(string path)
     {
         if(!File.Exists(path))return null;

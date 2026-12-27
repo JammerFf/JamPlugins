@@ -30,7 +30,8 @@ internal sealed class SeamWindow : IDisposable
     readonly FileDialogManager dialogs=new();
     readonly string workspace;
     readonly CancellationTokenSource lifetime=new();
-    bool open,busy,disposed,editFace=true,matchColor=true,matchSkin=true,matchMask=true,softNormal,allowShared,matchPores=true,matchSurface=true,bilateralColor,matchSubsurface=true,matchLight,shaderUvPores=true,restoreConnection=true,repairConnector=true,relaxPores=true;
+    bool closeAdvancedOnOpen=true;
+    bool open,busy,disposed,editFace=true,matchColor=true,matchSkin=true,matchMask=true,softNormal,matchPores=true,matchSurface=true,bilateralColor,matchSubsurface=true,matchLight,shaderUvPores=true,restoreConnection=true,repairConnector=true,relaxPores=true;
     float strength=1,width=.03f,brightnessBias,roughnessBias;
     Vector2 poreMultiplier=Vector2.One;
     ulong previewObject;long lastPreviewCheck;
@@ -69,7 +70,7 @@ internal sealed class SeamWindow : IDisposable
         var p=objects.LocalPlayer??throw new InvalidOperationException("Log in on the character you want to edit.");
         var c=collection.InvokeFunc(p.ObjectIndex);
         Guid id=preview?OverlayEngine.ValidatePreviewCollection(c.ObjectValid,c.EffectiveCollection.Id,
-            getCollection.InvokeFunc(224)?.Id,getCollection.InvokeFunc(0)?.Id,c.IndividualSet,allowShared):
+            getCollection.InvokeFunc(224)?.Id,getCollection.InvokeFunc(0)?.Id,c.IndividualSet,true):
             c.ObjectValid?c.EffectiveCollection.Id:Guid.Empty;
         if(id==Guid.Empty)throw new InvalidOperationException("No active Penumbra collection.");
         var loaded=resources.InvokeFunc(new[]{p.ObjectIndex}).FirstOrDefault()??new();
@@ -236,7 +237,7 @@ internal sealed class SeamWindow : IDisposable
         if(busy){status="Wait for the current job.";return false;}
         try{Clear();open=false;dialogs.Reset();return true;}catch(Exception ex){status=ex.Message;return false;}
     }
-    internal void Toggle(){if(open)TryClose();else if(!disposed){open=true;if(scanned is null)StartScan();}}
+    internal void Toggle(){if(open)TryClose();else if(!disposed){closeAdvancedOnOpen=true;open=true;if(scanned is null)StartScan();}}
     void StartScan()
     {
         Run(async()=>
@@ -511,11 +512,12 @@ internal sealed class SeamWindow : IDisposable
                     ImGui.EndCombo();
                 }
                 ImGui.TextWrapped(SeamGeometry.IsConnector(c.BodyModel)?"Neck connector detected.":"Face and body detected.");
-                ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
                 if(ImGui.Button("Preview on character"))Render(true);
+                if(ImGui.IsItemHovered())ImGui.SetTooltip("Temporary preview uses your active collection; other characters sharing it may be affected.");
                 ImGui.SameLine();ImGui.BeginDisabled(active is null||previewFiles is null);
                 if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed seam preview",".pmp","Neck Seam Fix",".pmp",(ok,p)=>{if(ok)SavePreview(p);});
                 ImGui.EndDisabled();
+                if(closeAdvancedOnOpen){ImGui.SetNextItemOpen(false,ImGuiCond.Always);closeAdvancedOnOpen=false;}
                 if(ImGui.CollapsingHeader("Advanced options"))
                 {
                 if(ImGui.Button("Reset recommended settings"))ResetRecommended();

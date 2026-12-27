@@ -1,6 +1,6 @@
 # Seam Fix
 
-Enable the optional feature in XIVKit, then open `/xivkit seam`. Show the neck, **Scan neck**, then **Preview on character**. If the result is useful, **Save local .pmp** saves the exact displayed preview. Import that PMP above the original skin mods. Clear preview or close the window to undo it. Pause appearance sync before testing; shared-collection preview still requires explicit opt-in.
+Enable the optional feature in XIVKit, then open `/xivkit seam`. Show the neck, **Scan neck**, then **Preview on character**. If the result is useful, **Save local .pmp** saves the exact displayed preview. Import that PMP above the original skin mods. Clear preview or close the window to undo it. Pause appearance sync before testing; preview uses the active collection by default and may affect other characters sharing it. Advanced options open collapsed.
 
 Recommended settings match the face to the currently worn body, with skin colour/tint, compatible normal shading, ordinary specular/roughness and subsurface matching, measured secondary-UV pore density, verified neck connection restoration, connector alignment and face pore relaxation enabled. Advanced options contains individual controls, diagnostics and tuning. Diagnostic previews cannot be exported; use the normal Preview on character button before saving. Body texture changes, bilateral colour, global material lighting matching and normal flattening are not universal defaults.
 

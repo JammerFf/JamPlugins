@@ -58,7 +58,7 @@ internal static class CommandReference
         [
             new(Root + " hair", "Open or close Hair Collision after enabling it in XIVKit."),
         ], "Requires Penumbra and compatible simulated hair bones."),
-        new("Seam Fix (testing)",
+        new("Seam Fix (experimental)",
         [
             new(Root + " seam", "Open or close Seam Fix after enabling it in XIVKit."),
         ], "Requires Penumbra."),

@@ -1,4 +1,8 @@
-# Hair Collision (prototype)
+# Hair Correction
+
+Enable Live hair correction in `/xivkit` to start correction and select smooth PlayerSync sharing. It is off by default for new installs. Sync can be disabled independently in Configure. Fallback via Heels LivePose is optional; when smooth sync is preferred, compatible XIVKit recipients with the matching LivePose patch use the local solver while other recipients use snapshots. The patch installer is optional and only accepts the verified Simple Heels version. Static physics preview/export is hidden from the current UI.
+
+## Historical static physics experiments (not exposed in current UI)
 
 Enable the optional Hair Collision feature in `/xivkit`, then open `/xivkit hair`. Scan the current hair; Preview on character; look up, turn and walk to compare. Clear preview or close the feature to restore the original. Save a local PMP only if the preview helps; keep the original hair and body mods enabled and import the physics-only PMP at a higher priority. The preview is never written to the source mod. Shared collections require explicit opt-in; pause appearance sync before previewing. The prototype is disabled by default and has no hooks or background processing without a preview.
 

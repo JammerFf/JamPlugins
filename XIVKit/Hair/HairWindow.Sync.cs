@@ -105,7 +105,7 @@ internal sealed partial class HairWindow
             sync.TickReceiver(!conflict);
             if(conflict){
                 live.SetBroadcastCapture(false);boneSync.Clear();sync.Tick(null);hybridSync.Tick(null);StopRemotes();outputMode.Reset();
-                syncStatus="PlayerSync: receiving paused by posing plugin conflict.";return;
+                syncStatus="PlayerSync paused. "+PosingConflictGuidance();return;
             }
             HairSyncPayload? wanted=null;
             if(live.Running&&scanned is { } own)
