@@ -5,6 +5,7 @@ namespace JamsPoseTool;
 
 internal sealed record Offset(Vector3 Position, Quaternion Rotation, Vector3 Scale, int Propagate, bool Ik);
 internal sealed record BoneEdit(string Name, int Partial, int Slot, List<Offset> Stacks, bool Ik);
+internal sealed record PoseEditPlan(List<(int Bone,BoneEdit Edit)> Changes,List<string> Skipped);
 internal static class PoseInput
 {
     internal static List<BoneEdit> Parse(string text)
@@ -46,6 +47,39 @@ internal static class PoseInput
         if(edits.Count==0)throw new InvalidDataException("This LivePose has no edits.");
         return edits;
     }
+    // The fallback does not override skeleton/binding validation. The native baker
+    // supplies its verified bone index map and original bound tracks. Only absent
+    // or unbound edits may be skipped, never guessed or redirected.
+    internal static PoseEditPlan PlanEdits(IReadOnlyList<BoneEdit> edits,IReadOnlyDictionary<string,int> names,
+        IReadOnlyList<bool> mapped,IReadOnlyList<bool> protectedBones,bool force=false)
+    {
+        if(mapped.Count==0||mapped.Count!=protectedBones.Count||names.Values.Any(i=>i<0||i>=mapped.Count))
+            throw new InvalidDataException("Invalid verified bone map.");
+        var changes=new List<(int Bone,BoneEdit Edit)>();var skipped=new List<string>();
+        foreach(var edit in edits){
+            if(Protected(edit.Name)||edit.Slot!=0||edit.Partial!=0)continue;
+            // LivePose can serialize an enabled IK flag with an identity transform.
+            // It has no bakeable offset and must not block other valid edits.
+            if(!edit.Stacks.Any(s=>s.Position.LengthSquared()>1e-12f||s.Scale.LengthSquared()>1e-12f||Math.Abs(s.Rotation.W)<0.9999999f))continue;
+            if(!names.TryGetValue(edit.Name,out int at)){
+                if(!force)throw new InvalidDataException("Bone not in matching source skeleton: "+edit.Name+". Force export anyway can skip unmatched bones.");
+                skipped.Add(edit.Name+" (missing from source skeleton)");continue;
+            }
+            if(protectedBones[at])continue;
+            if(!mapped[at]){
+                if(!force)throw new InvalidDataException("This bone has no track in the original clip: "+edit.Name+". Force export anyway can skip unmatched bones.");
+                skipped.Add(edit.Name+" (no original track)");continue;
+            }
+            // IK on a mapped bone is a separate unsupported operation, not a
+            // missing-bone error. Force export must never suppress this check.
+            if(edit.Stacks.Any(s=>s.Ik&&s.Position.LengthSquared()>1e-12f))
+                throw new InvalidDataException("This LivePose uses positional IK on "+edit.Name+". Positional IK cannot be baked; no output written.");
+            changes.Add((at,edit));
+        }
+        if(changes.Count==0&&!force)throw new InvalidDataException("No supported body edits remain after head/neck/root protection.");
+        changes.Sort((a,b)=>a.Bone.CompareTo(b.Bone));return new(changes,skipped);
+    }
+
     // Older game animations use the model-qualified root name while current base SKLBs can use n_root or skeleton.
     // Only the base skeleton fetched for the PAP's own model may use this narrow alias.
     internal static bool SkeletonNameMatches(string? binding, string? skeleton, string? root, ushort model, bool automaticBase, bool completeTracks)

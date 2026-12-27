@@ -1,5 +1,5 @@
 # Synthetic single-LOD native V6 models; no user or game files.
-param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.72'))
+param([string]$BuildPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.73'))
 $ErrorActionPreference='Stop'
 [void][Reflection.Assembly]::LoadFrom((Join-Path $BuildPath 'JTweaks.dll'))
 $checks=0

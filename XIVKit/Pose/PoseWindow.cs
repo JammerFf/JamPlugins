@@ -41,7 +41,7 @@ internal sealed class PoseWindow : IDisposable
     List<BoneEdit> edits=[];
     int mod=-1;
     string filter="",posePath="",status="",name="LivePose adjustment";
-    bool open,busy,disposed,scanning;
+    bool open,busy,disposed,scanning,forceExport;
     string? detectedAnimation;
     string activeRace="",activeStatus="Choose the original mod.";
     public PoseWindow(IDalamudPluginInterface pi,IFramework framework,IDataManager data,ISigScanner scanner,IClientState client,IObjectTable objects,KitConfiguration config,Func<bool> saveSettings)
@@ -201,6 +201,8 @@ internal sealed class PoseWindow : IDisposable
                     dialogs.OpenFileDialog("Choose saved Heels LivePose",".livepose",(ok,paths)=>{if(ok&&paths.Count==1)Try(()=>ChoosePose(paths[0]));},1,ModFiles.DialogFolder(config.PoseImportFolder),true);
                 if(posePath.Length>0)ImGui.TextWrapped(Path.GetFileName(posePath));
                 ImGui.InputText("Toggle name",ref name,140);
+                ImGui.Checkbox("Force export anyway (skip unmatched bones)",ref forceExport);
+                if(forceExport)ImGui.TextWrapped("Skips missing bones and bones with no original animation track. All other validation remains active; skipped edits will not be baked.");
                 ImGui.BeginDisabled(mod<0||active.Count==0||edits.Count==0||!client.IsLoggedIn);
                 if(ImGui.Button("Export local .pmp"))
                     dialogs.SaveFileDialog("Save new Penumbra override",".pmp","Jam Pose",".pmp",(ok,path)=>{if(ok)StartActive(path);},ModFiles.DialogFolder(config.PoseExportFolder),true);
@@ -233,7 +235,7 @@ internal sealed class PoseWindow : IDisposable
     {
         if(busy||disposed||mod<0||active.Count==0||edits.Count==0||!client.IsLoggedIn||(addToggle&&string.IsNullOrWhiteSpace(name)))return;
         busy=true;status="Checking active Penumbra configuration.";
-        var selected=active.ToList();var race=activeRace;var offsetList=edits.ToList();var modName=addToggle?name.Trim():Path.GetFileNameWithoutExtension(output??"").Trim();
+        var selected=active.ToList();var race=activeRace;var offsetList=edits.ToList();bool force=forceExport;var modName=addToggle?name.Trim():Path.GetFileNameWithoutExtension(output??"").Trim();
         var modKey=mods[mod].Key;string? modDir=null;byte[]? originalManifest=null;
         try
         {
@@ -269,10 +271,11 @@ internal sealed class PoseWindow : IDisposable
                 return list;
             });
             var generated=new Dictionary<string,byte[]>(StringComparer.Ordinal);long outputBytes=0;
+            var skipped=new HashSet<string>(StringComparer.Ordinal);int changedClips=0,unchangedClips=0;
             var count=inputs.Sum(x=>x.Pap.Entries.Select(e=>e.Binding).Distinct().Count());int done=0;
             foreach(var input in inputs)
             {
-                var bytes=input.Bytes;
+                var bytes=input.Bytes;bool changedFile=false;
                 string sourceRace="c"+input.Pap.ModelId.ToString("D4",System.Globalization.CultureInfo.InvariantCulture);
                 string skPath=$"chara/human/{sourceRace}/skeleton/base/b0001/skl_{sourceRace}b0001.sklb";
                 var indices=input.Pap.Entries.Select((e,i)=>(e.Binding,Index:i)).GroupBy(x=>x.Binding).Select(g=>g.First().Index).ToArray();
@@ -281,27 +284,33 @@ internal sealed class PoseWindow : IDisposable
                     status=$"Baking clip {done+1}/{count}: {Path.GetFileName(input.Choice.GamePath)}";
                     try
                     {
-                        bytes=await framework.RunOnFrameworkThread(()=>{
+                        var baked=await framework.RunOnFrameworkThread(()=>{
                             if(disposed||!client.IsLoggedIn||CurrentRace()!=race||!penumbraEnabled.InvokeFunc())throw new InvalidOperationException("Character or Penumbra changed during export.");
                             string resolved=resolvePlayer.InvokeFunc(input.Choice.GamePath);
                             if(!Path.IsPathFullyQualified(resolved)||!Path.GetFullPath(resolved).Equals(input.Choice.LocalPath,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("The selected animation changed during export.");
                             byte[] skeleton=data.GetFile(skPath)?.Data??throw new InvalidDataException("Game skeleton unavailable.");
-                            return Bake.Run(new AnimationNative(scanner),bytes,skeleton,entry,offsetList,Path.Combine(pi.GetPluginConfigDirectory(),"temporary-bake"),allEntries:true);
+                            return Bake.Run(new AnimationNative(scanner),bytes,skeleton,entry,offsetList,Path.Combine(pi.GetPluginConfigDirectory(),"temporary-bake"),allEntries:true,force:force);
                         });
+                        bytes=baked.Bytes;foreach(var skippedEdit in baked.Skipped)skipped.Add(skippedEdit);
+                        if(baked.AppliedEdits>0){changedFile=true;changedClips++;}else unchangedClips++;
                     }
                     catch(Exception ex){throw new InvalidDataException(Path.GetFileName(input.Choice.GamePath)+" / "+input.Pap.Entries[entry].Name+": "+ex.Message,ex);}
                     done++;
                     // Yield between clips; no long continuous loop on the game thread.
                     await Task.Delay(20);
                 }
+                if(!changedFile)continue;
                 outputBytes+=bytes.Length;if(outputBytes>256L*1024*1024)throw new InvalidDataException("Baked batch exceeds size limit.");
                 generated.Add(input.Choice.GamePath,bytes);
             }
             if(disposed)return;
+            string summary=skipped.Count==0?"":" Skipped "+skipped.Count+" unmatched edit(s): "+string.Join(", ",skipped.OrderBy(x=>x,StringComparer.Ordinal).Take(8))+(skipped.Count>8?$" (+{skipped.Count-8} more)":"")+".";
+            if(unchangedClips>0)summary+=$" {unchangedClips} unchanged clip(s) left original.";
+            if(generated.Count==0)throw new InvalidDataException("No supported edits could be baked; no output written."+summary);
             if(!addToggle)
             {
                 await Task.Run(()=>ModFiles.Save(output!,modName,generated));
-                status=$"Saved PMP ({generated.Count} files, {done} clips).";
+                status=$"Saved PMP ({generated.Count} files, {changedClips} edited clips)."+summary;
             }
             else
             {
@@ -320,7 +329,7 @@ internal sealed class PoseWindow : IDisposable
                 });
                 if(disposed)return;
                 await framework.RunOnFrameworkThread(()=>{maps=ModFiles.List(modDir!);RefreshActive();});
-                status=$"Added {receipt.GroupName}. Enable Use LivePose in Penumbra.";
+                status=$"Added {receipt.GroupName}. Enable Use LivePose in Penumbra."+summary;
             }
         }
         catch(Exception ex){if(!disposed)status="Not exported: "+ex.Message;}

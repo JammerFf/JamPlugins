@@ -8,11 +8,13 @@ using FFXIVClientStructs.Havok.Common.Base.Types;
 using InstantEdit.Services.Animations;
 namespace JamsPoseTool;
 
+internal sealed record PoseBakeResult(byte[] Bytes,int AppliedEdits,List<string> Skipped);
+
 internal static unsafe class Bake
 {
     // Private loaded animation graph, never the active actor's pose.
     // The game-thread caller explicitly triggers this operation.
-    internal static byte[] Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory, bool allEntries=false,bool automaticBase=true)
+    internal static PoseBakeResult Run(AnimationNative native, byte[] input, byte[] skeletonFile, int entryIndex, List<BoneEdit> edits, string workDirectory, bool allEntries=false,bool automaticBase=true,bool force=false)
     {
         native.EnsureAvailable();
         var pap=new AnimationPap(input);
@@ -53,19 +55,11 @@ internal static unsafe class Bake
             // Protect face/head descendants, but do not protect the body just because the root is protected.
             protectedBones[i]=PoseInput.Protected(name) || (parent>=0 && protectedBones[parent] && skel->Bones[parent].Name.String is not ("n_root" or "j_root"));
         }
-        var changes=new List<(int Bone,BoneEdit Edit)>();
-        foreach(var edit in edits)
-        {
-            if(PoseInput.Protected(edit.Name))continue;
-            if(edit.Slot!=0||edit.Partial!=0)continue; // do not touch face, gear, minions, or separate skeletons
-            if(!names.TryGetValue(edit.Name,out int at))throw new InvalidDataException("Bone not in matching source skeleton: "+edit.Name);
-            if(protectedBones[at])continue;
-            if(edit.Stacks.Any(s=>s.Ik && s.Position.LengthSquared()>1e-12f))throw new InvalidDataException("This LivePose uses positional IK on "+edit.Name+". The first build does not bake IK; no output written.");
-            if(!mapped[at])throw new InvalidDataException("This bone has no track in the original clip: "+edit.Name);
-            changes.Add((at,edit));
-        }
-        if(changes.Count==0)throw new InvalidDataException("No supported body edits remain after head/neck/root protection.");
-        changes.Sort((a,b)=>a.Bone.CompareTo(b.Bone));
+        var plan=PoseInput.PlanEdits(edits,names,mapped,protectedBones,force);
+        var changes=plan.Changes;
+        // Force export may leave a particular clip unchanged; the caller will
+        // refuse an entirely unchanged batch. No native writes for empty plans.
+        if(changes.Count==0)return new(input,0,plan.Skipped);
         var prints=new string[c->Bindings.Length];var motions=new string[c->Bindings.Length];
         for(int i=0;i<prints.Length;i++){prints[i]=AnimationNative.Fingerprint(c->Bindings[i].ptr);motions[i]=AnimationNative.ExtractedMotionFingerprint(c->Bindings[i].ptr,motion);}
         string meta=AnimationNative.MetadataFingerprint(binding);
@@ -167,7 +161,7 @@ internal static unsafe class Bake
             }
             var outPap=pap.ReplaceHavok(bytes); var parsed=new AnimationPap(outPap);
             if(!parsed.Timelines.SequenceEqual(pap.Timelines)||!parsed.Entries.SequenceEqual(pap.Entries))throw new InvalidDataException("Output changed timelines.");
-            return outPap;
+            return new(outPap,changes.Count,plan.Skipped);
         }
         finally
         {

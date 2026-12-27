@@ -15,6 +15,27 @@ if(args.Length==1){Console.WriteLine("Read-only PAP mappings: "+ModFiles.List(ar
 var j="""{"TypeName":"Live Pose","Data":[{"BonePoseInfoId":{"BoneName":"j_asi_a_l","Partial":0,"Slot":0},"Stacks":[{"Transform":{"Position":{"X":0.1,"Y":0,"Z":0},"Rotation":{"X":0,"Y":0,"Z":0.5,"W":0.8660254}},"Propogate":3},{"Transform":{"Rotation":{"X":0.1,"Y":0,"Z":0,"W":0.995}},"IK_Enabled":true}]}]}""";
 var e=PoseInput.Parse(j); A(e.Count==1);A(e[0].Stacks.Count==2);A(e[0].Stacks[0].Position.X==0.1f);A(e[0].Stacks[0].Propagate==3);A(e[0].Stacks[1].Ik);A(!e[0].Stacks[0].Ik);A(e[0].Stacks[1].Position==Vector3.Zero);A(Math.Abs(e[0].Stacks[0].Rotation.LengthSquared()-1)<0.00001);
 A(PoseInput.Protected("j_kubi"));A(PoseInput.Protected("j_kao"));A(PoseInput.Protected("n_root"));A(!PoseInput.Protected("j_asi_a_l"));
+// Force export skips only absent/unbound edits; existing body edit and original track identities survive.
+var bend=new Offset(new Vector3(.02f,0,0),Quaternion.Identity,Vector3.Zero,3,false);
+BoneEdit Edit(string name,int partial=0,int slot=0,bool ik=false)=>new(name,partial,slot,[bend with{Ik=ik}],ik);
+var verified=new Dictionary<string,int>{{"n_root",0},{"j_asi_a_l",1},{"j_asi_a_r",2},{"j_kubi",3},{"custom_bone_present",4}};
+bool[] bound=[true,true,false,true,true],protect=[true,false,false,true,false];
+var inputEdits=new[]{Edit("j_asi_a_l"),Edit("custom_bone_missing"),Edit("j_asi_a_r"),Edit("j_kubi"),Edit("n_root"),Edit("j_asi_a_l",1),Edit("custom_other_slot",0,1),Edit("custom_bone_present")};
+R(()=>PoseInput.PlanEdits(inputEdits,verified,bound,protect));
+var plan=PoseInput.PlanEdits(inputEdits,verified,bound,protect,true);
+A(plan.Changes.Count==2);A(plan.Changes.Select(x=>x.Bone).SequenceEqual(new[]{1,4}));A(plan.Changes[0].Edit==inputEdits[0]);A(plan.Changes[1].Edit==inputEdits[7]);
+A(plan.Skipped.Count==2);A(plan.Skipped.Any(x=>x.Contains("custom_bone_missing")&&x.Contains("missing")));A(plan.Skipped.Any(x=>x.Contains("j_asi_a_r")&&x.Contains("no original track")));
+R(()=>PoseInput.PlanEdits([Edit("j_asi_a_r")],verified,bound,protect));
+R(()=>PoseInput.PlanEdits([Edit("j_asi_a_l",ik:true)],verified,bound,protect,true));
+var unmappable=PoseInput.PlanEdits([Edit("custom_bone_missing"),Edit("j_kubi")],verified,bound,protect,true);A(unmappable.Changes.Count==0&&unmappable.Skipped.Count==1);
+R(()=>PoseInput.PlanEdits([Edit("j_kubi")],verified,bound,protect));
+A(PoseInput.PlanEdits([Edit("j_kubi"),Edit("j_asi_a_l")],verified,bound,protect).Changes.Count==1);
+R(()=>PoseInput.PlanEdits([Edit("j_asi_a_l")],verified,[true],protect,true));
+var internallyProtected=PoseInput.PlanEdits([Edit("custom_bone_present"),Edit("j_asi_a_l")],verified,bound,[true,false,false,true,true],true);A(internallyProtected.Changes.Count==1&&internallyProtected.Changes[0].Bone==1);
+var identityIk=new BoneEdit("external_identity_only",0,0,[new(Vector3.Zero,Quaternion.Identity,Vector3.Zero,3,true)],true);
+var identityPlan=PoseInput.PlanEdits([identityIk,Edit("j_asi_a_l")],verified,bound,protect);A(identityPlan.Changes.Count==1&&identityPlan.Skipped.Count==0);
+R(()=>PoseInput.PlanEdits([identityIk],verified,bound,protect));
+
 R(()=>PoseInput.Parse("{}"));R(()=>PoseInput.Parse("""{"Data":[]}"""));R(()=>PoseInput.Parse(j.Replace("0.1","100")));R(()=>PoseInput.Parse(j.Replace("\"Propogate\":3","\"Propogate\":8")));R(()=>PoseInput.Parse(j.Replace("Live Pose","Other")));
 A(PoseInput.SkeletonNameMatches("n_root","n_root","n_root",801,true,false));
 A(PoseInput.SkeletonNameMatches("c0801_0:mdl:n_root","n_root","n_root",801,true,false));
