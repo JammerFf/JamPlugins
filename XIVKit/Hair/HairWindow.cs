@@ -18,6 +18,7 @@ internal sealed class HairWindow : IDisposable
     readonly IDataManager data;
     readonly IPluginLog log;
     readonly HairLivePreview live;
+    readonly IDalamudPluginInterface pluginInterface;
     readonly ICallGateSubscriber<bool> enabled;
     readonly ICallGateSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]> resources;
     readonly ICallGateSubscriber<int,(bool ObjectValid,bool IndividualSet,(Guid Id,string Name) EffectiveCollection)> collection;
@@ -32,7 +33,7 @@ internal sealed class HairWindow : IDisposable
     bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
     float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
     float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f;
-    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false;
+    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false;
     bool segmentCapsules,widerSwing,reduceAnimationPull,lighterHair,moreSolverPasses,releaseFixedLength,pinExistingAnchor,drapeWeights;
     float drapeAmount=.20f;
     string status="Scan your current hairstyle.";
@@ -49,9 +50,9 @@ internal sealed class HairWindow : IDisposable
     long lastCheck;
     internal bool Busy=>busy;
 
-    public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log)
+    public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
     {
-        this.framework=framework;this.objects=objects;this.data=data;this.log=log;live=new(framework,objects,client,log);
+        pluginInterface=pi;this.framework=framework;this.objects=objects;this.data=data;this.log=log;live=new(framework,objects,client,log,scanner,interop);
         enabled=pi.GetIpcSubscriber<bool>("Penumbra.GetEnabledState");
         resources=pi.GetIpcSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]>("Penumbra.GetGameObjectResourcePaths.V5");
         collection=pi.GetIpcSubscriber<int,(bool,bool,(Guid,string))>("Penumbra.GetCollectionForObject.V5");
@@ -172,17 +173,19 @@ internal sealed class HairWindow : IDisposable
         if(disposed||!open||scanned!=expected)return false;
         try{return active is not null?StillActive():Capture()==expected.Snapshot;}catch{return false;}
     }
+    bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(p.InternalName,"Brio",StringComparison.OrdinalIgnoreCase)));
     void StartLive()
     {
         if(scanned is not { } old||old.LiveChains.Length==0)return;
         var settings=new HairPoseSolver.Settings(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors);
-        var useMesh=liveMesh;var drapedModel=previewModelBytes;
+        var useMesh=liveMesh;var post=livePostPhysics;var drapedModel=previewModelBytes;
         Run(async()=>{
             var samples=useMesh?(drapedModel is not null?HairMeshClearance.Read(drapedModel,old.LiveChains.SelectMany(c=>c.NamedBones).Distinct()):old.MeshSamples):null;
             await framework.RunOnFrameworkThread(()=>{
             Alive();if(!LiveValid(old))throw new InvalidOperationException("Hair or collection changed. Scan again before live correction.");
             if(useMesh&&(samples is null||samples.Length==0))throw new InvalidOperationException("No compatible mesh samples. Disable mesh clearance and retry.");
-            live.Start(old.Snapshot.Player,old.Snapshot.ObjectId,old.LiveChains,settings,()=>LiveValid(old),samples);
+            if(post&&PostPhysicsConflict())throw new InvalidOperationException("Disable LivePose and Brio before testing post-physics correction, then scan again. The framework mode remains available.");
+            live.Start(old.Snapshot.Player,old.Snapshot.ObjectId,old.LiveChains,settings,()=>LiveValid(old)&&(!post||!PostPhysicsConflict()),samples,post);
             status="Live bone correction started. Clear your manual LivePose offsets before comparing.";
             });
         });
@@ -239,6 +242,8 @@ internal sealed class HairWindow : IDisposable
                     ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics and cannot be saved as a static PMP. Clear manual posing offsets. Mesh envelopes account for ordinary current bone scaling; extreme scales or unsupported reference skeletons may still be refused.");
                     ImGui.TextDisabled($"{scan.LiveChains.Length} compatible back chain(s); {scan.MeshSamples.Length} mesh samples.");
                     ImGui.BeginDisabled(live.Running);
+                    ImGui.Checkbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
+                    if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
                     ImGui.Checkbox("Translate hair roots",ref liveTranslateRoot);
                     ImGui.Checkbox("Rotate with corrected chain",ref liveRotate);
                     ImGui.Checkbox("Follow native spine targets",ref liveFollowAnchors);

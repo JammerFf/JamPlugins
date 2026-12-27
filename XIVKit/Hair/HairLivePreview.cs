@@ -1,5 +1,6 @@
 using System.Numerics;
 using Dalamud.Plugin.Services;
+using Dalamud.Hooking;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.Havok.Animation.Rig;
@@ -9,7 +10,7 @@ using GameSkeleton=FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 namespace JTweaks.Hair;
 
 /// <summary>
-/// Explicit, session-only local-player pose preview. No signature hooks, no other-actor edits,
+/// Explicit, session-only local-player pose preview. Optional post-physics hook, no other-actor edits,
 /// no body transform edits, no saved mod. Native pointers are reacquired and matched on the
 /// framework thread each update; never use cached pointers as an address to dereference.
 /// </summary>
@@ -21,6 +22,15 @@ internal sealed unsafe class HairLivePreview : IDisposable
     readonly IObjectTable objects;
     readonly IClientState client;
     readonly IPluginLog log;
+    readonly ISigScanner scanner;
+    readonly IGameInteropProvider interop;
+    // Same post-physics update stage documented by LivePose (see third-party notices).
+    private const string PostPhysicsSignature="48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 54 41 56 48 83 EC ?? 48 8B 59 ?? 45 33 E4";
+    private delegate nint PostPhysicsDelegate(nint arg);
+    private PostPhysicsSession? postPhysicsHook;
+    private bool usePostPhysics;
+    private long callbacks,skipped,lastPost;
+    private string? postError;
     readonly object gate=new();
     readonly Dictionary<string,Owned> owned=new(StringComparer.Ordinal);
     Dictionary<string,int> bodyIndices=new(StringComparer.Ordinal),hairIndices=new(StringComparer.Ordinal);
@@ -48,8 +58,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
     public string Status{get{lock(gate)return status;}}
     public int CorrectedBones{get{lock(gate)return correctedBones;}}
 
-    public HairLivePreview(IFramework framework,IObjectTable objects,IClientState client,IPluginLog log)
-    {this.framework=framework;this.objects=objects;this.client=client;this.log=log;}
+    public HairLivePreview(IFramework framework,IObjectTable objects,IClientState client,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
+    {this.framework=framework;this.objects=objects;this.client=client;this.log=log;this.scanner=scanner;this.interop=interop;}
 
     /// <summary>Only original back-hair chains with exact named MDL bones and native spine
     /// attraction evidence. The animation-controlled root can be moved by this separate
@@ -103,7 +113,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
     /// and collection. stillValid should check the original actor/collection/hair identity,
     /// not perform native writes. It is called at start and at most once per second thereafter.</summary>
     public void Start(ushort playerIndex,ulong objectId,HairPoseSolver.Chain[] chains,
-        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null)
+        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null,bool postPhysics=false)
     {
         if(!framework.IsInFrameworkUpdateThread)throw new InvalidOperationException("Start live preview on the framework thread.");
         lock(gate)
@@ -122,9 +132,18 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 if(stillValid!=null&&!stillValid())throw new InvalidOperationException("Hair or collection changed. Scan again.");
                 Bind(names,meshSamples);
                 nextValidation=Environment.TickCount64+1000;
-                status=meshSamples==null?"Live bone preview active; framework timing is experimental.":"Live mesh-envelope preview active; framework timing is experimental.";
+                usePostPhysics=postPhysics;
+                callbacks=skipped=0;lastPost=Environment.TickCount64;postError=null;
+                if(usePostPhysics){
+                    if(!scanner.TryScanText(PostPhysicsSignature,out var address)||address==0)throw new InvalidOperationException("Post-physics stage is not supported on this game build. Try framework mode instead.");
+                    if(postPhysicsHook is not null)throw new InvalidOperationException("A previous hook could not retire. Restart the plugin before testing again.");
+                    try{postPhysicsHook=new PostPhysicsSession(interop,address,OnPostPhysics);}
+                    catch(Exception){throw new InvalidOperationException("Post-physics hook could not be created. Disable competing posing plugins or use framework mode.");}
+                    status="Waiting for a post-physics callback...";
+                }else status="Live preview active; framework timing is experimental.";
                 running=true;
                 framework.Update+=OnUpdate;
+                if(usePostPhysics)postPhysicsHook!.Enable();
             }
             catch
             {
@@ -359,6 +378,11 @@ internal sealed unsafe class HairLivePreview : IDisposable
                     if(stillValid!=null&&!stillValid())
                     {StopCore("Hair or collection changed. Live preview stopped.",false);return;}
                 }
+                if(usePostPhysics){
+                    if(postError is not null){StopCore(postError,true);return;}
+                    if(now-lastPost>4000){StopCore(callbacks==0?"No post-physics callback arrived. No post-physics edit is active.":$"No safe framework-thread post-physics callback arrived ({callbacks} callbacks, {skipped} skipped). No edit is active.",true);}
+                    return; // Resource/identity checks stay in the regular framework callback; never write here in post mode.
+                }
                 Reacquire(out var hair,out var bodyModel,out var hairModel,true);verified=true;
                 Frame(hair,bodyModel,hairModel);
             }
@@ -368,6 +392,47 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 StopCore(e is InvalidOperationException or InvalidDataException?e.Message:"Live hair preview encountered an incompatible pose.",verified);
             }
         }
+    }
+
+    // The detour owns its immutable hook handle, so stopping a preview never nulls the
+    // original call out from under an already-dispatched callback.
+    sealed class PostPhysicsSession : IDisposable
+    {
+        readonly Hook<PostPhysicsDelegate> hook;
+        readonly Action after;
+        public PostPhysicsSession(IGameInteropProvider interop,nint address,Action after)
+        {
+            this.after=after;
+            hook=interop.HookFromAddress<PostPhysicsDelegate>(address,Detour);
+        }
+        public void Enable()=>hook.Enable();
+        nint Detour(nint arg)
+        {
+            var result=hook.Original(arg); // Exactly once, same argument and return value.
+            after();
+            return result;
+        }
+        public void Dispose(){hook.Disable();hook.Dispose();}
+    }
+
+    // No game object access off the known framework thread. Never retire a native hook
+    // inside its own detour; failures retire at the next framework update.
+    void OnPostPhysics()
+    {
+        if(!System.Threading.Monitor.TryEnter(gate))return;
+        try{
+            if(!running||disposed||!usePostPhysics||postError is not null)return;
+            callbacks++;
+            if(!framework.IsInFrameworkUpdateThread){skipped++;return;}
+            try{
+                Reacquire(out var hair,out var bodyModel,out var hairModel,true);
+                Frame(hair,bodyModel,hairModel);
+                lastPost=Environment.TickCount64;
+            }catch(Exception e){
+                postError=e is InvalidOperationException or InvalidDataException?e.Message:"Post-physics pose validation failed.";
+                log.Warning("Post-physics hair preview stopped ({Type}).",e.GetType().Name);
+            }
+        }finally{System.Threading.Monitor.Exit(gate);}
     }
 
     void Frame(hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
@@ -424,12 +489,16 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 // Record prior to native assignment so failure cleanup never blindly overwrites.
                 owned[w.Name]=new(w.Baseline,w.Desired);
                 WriteTransform(dest,w.Desired);
+                if(!Near(*dest,w.Desired))throw new InvalidOperationException("Hair pose write did not persist at the selected update stage.");
             }
             if(!Near(w.Baseline,w.Desired))owned[w.Name]=new(w.Baseline,w.Desired);
             else owned.Remove(w.Name);
         }
         correctedBones=owned.Count;
-        status=correctedBones==0?"Live preview active; no safe correction proposed for this pose.":$"Live preview: correcting {correctedBones} named hair bones. Rendering timing is experimental.";
+        float displacement=owned.Count==0?0:owned.Values.Max(x=>Vector3.Distance(Position(x.Original),Position(x.Written)))*100f;
+        float turn=owned.Count==0?0:owned.Values.Max(x=>2*MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(Rotation(x.Original)),Quaternion.Normalize(Rotation(x.Written)))),0,1))*180f/MathF.PI);
+        var stage=usePostPhysics?$"Post-physics ({callbacks-skipped} safe callbacks)":"Framework";
+        status=correctedBones==0?$"{stage}: no safe correction proposed.":$"{stage}: {correctedBones} named bones, max move {displacement:F1} cm / {turn:F1} deg. Rendering not verified.";
     }
 
     static Vector3 Position(hkQsTransformf t)=>new(t.Translation.X,t.Translation.Y,t.Translation.Z);
@@ -462,6 +531,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
     {
         if(running)framework.Update-=OnUpdate;
         running=false;
+        // Dispose only from outside the detour. The field stays valid until disposal has finished.
+        if(postPhysicsHook is { } hook){try{hook.Dispose();postPhysicsHook=null;}catch(Exception e){log.Warning("Post-physics hook cleanup failed ({Type}).",e.GetType().Name);message="Post-physics correction stopped, but hook cleanup failed. Disable and reload XIVKit before restarting.";}}
+        usePostPhysics=false;postError=null;
         if(restore&&owned.Count>0&&framework.IsInFrameworkUpdateThread)
         {
             try

@@ -61,7 +61,7 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner, ITextureProvider textures)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner, ITextureProvider textures, IGameInteropProvider interop)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -71,7 +71,7 @@ public sealed class Plugin : IDalamudPlugin
         createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
         createOverlayWindow = () => new OverlayWindow(pluginInterface, framework, objects, data, textures, log);
         createSeamWindow = () => new SeamWindow(pluginInterface, framework, objects, data, log);
-        createHairWindow = () => new HairWindow(pluginInterface, framework, objects, client, data, log);
+        createHairWindow = () => new HairWindow(pluginInterface, framework, objects, client, data, log, scanner, interop);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;
