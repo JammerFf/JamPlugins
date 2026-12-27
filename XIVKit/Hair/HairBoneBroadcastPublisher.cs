@@ -4,8 +4,25 @@ namespace JTweaks.Hair;
 /// never calls LivePose.SetPose. Compare exact tag ownership on every change and cleanup.</summary>
 internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<string?> readTag,Action<string> writeTag,Action removeTag,Func<long> clock)
 {
-    string? owned,lastComposed,restoreTag;
-    long nextWrite;
+    // SimpleHeels coalesces changes for 250 ms; PlayerSync's add-on update
+    // path also debounces. Do not treat this channel as an animation stream.
+    // Two significant snapshots/sec maximum, at most one/sec for small changes.
+    internal const long MovingIntervalMs=500,IdleIntervalMs=1000;
+    string? owned,lastComposed,restoreTag,lastBase;
+    HairBoneSyncFrame? lastFrame;
+    long nextWrite,nextIdleWrite;
+    static bool Significant(HairBoneSyncFrame? previous,HairBoneSyncFrame current)
+    {
+        if(previous is null||previous.ObjectId!=current.ObjectId||previous.Timeline!=current.Timeline||
+            previous.SecondaryTimeline!=current.SecondaryTimeline)return true;
+        var before=previous.Edits.ToDictionary(e=>(e.Name,e.Partial));
+        foreach(var e in current.Edits){
+            before.Remove((e.Name,e.Partial),out var prior);
+            if(System.Numerics.Vector3.Distance(prior.Position,e.Position)>=.005f||
+                MathF.Abs(prior.RedDegrees-e.RedDegrees)>=2f)return true;
+        }
+        return before.Values.Any(e=>e.Position.Length()>=.005f||MathF.Abs(e.RedDegrees)>=2f);
+    }
     public string Status{get;private set;}="Waiting for verified LivePose data.";
     public bool OwnsTag=>owned is not null;
     public void Tick(HairBoneSyncFrame? frame)
@@ -17,7 +34,7 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
             string? tag=readTag();
             bool stillOwn=owned is not null&&string.Equals(tag,owned,StringComparison.Ordinal);
             if(!stillOwn){
-                owned=null;lastComposed=null;restoreTag=null;
+                Drop();
                 // The native publisher remains authoritative. Never overwrite an unknown or stale payload.
                 if(tag is null){
                     if(!HairBoneBroadcastCodec.IsNeutral(root)){Status="Waiting for LivePose to publish its current manual edits.";return;}
@@ -28,9 +45,18 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
             if(!HairBoneBroadcastCodec.TryCompose(baseJson!,frame,out var composed)||composed is null){
                 Clear();Status="Unsupported LivePose data or hair bone layout; not publishing.";return;
             }
-            if(HairBoneBroadcastCodec.Equivalent(composed,baseJson)){Clear();Status="No nonzero hair offsets to broadcast.";return;}
+            long now=clock();
+            if(HairBoneBroadcastCodec.Equivalent(composed,baseJson)){
+                // A zero frame is a snapshot too: coalesce rapid zero/nonzero
+                // transitions so Heels' own debounce can complete. Explicit stop
+                // still calls Clear immediately.
+                if(stillOwn&&now<nextWrite)return;
+                if(stillOwn)nextWrite=now+MovingIntervalMs;
+                Clear();Status="No nonzero hair offsets to broadcast.";return;
+            }
             if(stillOwn&&string.Equals(lastComposed,composed,StringComparison.Ordinal)){Status="Hair offsets in outgoing LivePose tag.";return;}
-            long now=clock();if(now<nextWrite)return;
+            if(now<nextWrite)return;
+            if(stillOwn&&now<nextIdleWrite&&string.Equals(lastBase,baseJson,StringComparison.Ordinal)&&!Significant(lastFrame,frame))return;
             if(!HairBoneBroadcastCodec.TryCompress(composed,out var outgoing)||outgoing is null||
                 !HairBoneBroadcastCodec.TryCompress(baseJson!,out var fallback)){
                 Clear();Status="LivePose data exceeds the safe broadcast bounds.";return;
@@ -38,7 +64,8 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
             // Recheck identity of the tag just before writing. No silent takeover of other writers.
             if(!string.Equals(readTag(),tag,StringComparison.Ordinal)){Status="LivePose tag changed during preparation; waiting.";return;}
             string? restore=HairBoneBroadcastCodec.IsNeutral(root)?null:fallback;
-            nextWrite=now+1000;owned=outgoing;lastComposed=composed;restoreTag=restore;
+            nextWrite=now+MovingIntervalMs;nextIdleWrite=now+IdleIntervalMs;
+            owned=outgoing;lastComposed=composed;restoreTag=restore;lastBase=baseJson;lastFrame=frame;
             writeTag(outgoing);Status="Hair offsets in outgoing LivePose tag.";
         }catch{Status="LivePose compatibility broadcast temporarily unavailable.";}
     }
@@ -61,5 +88,5 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
             Drop();Status="Hair broadcast cleared; manual LivePose data retained.";return true;
         }catch{Status="Waiting to restore the previous LivePose tag.";return false;}
     }
-    void Drop(){owned=null;lastComposed=null;restoreTag=null;}
+    void Drop(){owned=null;lastComposed=null;restoreTag=null;lastBase=null;lastFrame=null;}
 }

@@ -346,10 +346,11 @@ internal sealed partial class HairWindow : IDisposable
             DrawLiveToggle("Live hair correction");
             ImGui.TextWrapped(live.Running?live.Status:requested?"Enabled; "+status:"Disabled. Enable to automatically scan compatible hair.");
             ImGui.TextDisabled("Keeps running when this window is closed. Automatically resumes for compatible appearances.");
-            if(ImGui.Checkbox("Sync via PlayerSync (both players need XIVKit)",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
+            if(ImGui.Checkbox("Sync via PlayerSync",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
             if(syncEnabled){
-                if(ImGui.Checkbox("Broadcast actual bone offsets via Heels LivePose (experimental)",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
-                if(broadcastBones)ImGui.TextWrapped("Friends need compatible Heels LivePose and PlayerSync, not XIVKit. Sends sampled hair offsets alongside your manual pose data; remote motion may be less smooth.");
+                if(ImGui.Checkbox("Broadcast actual bone offsets via Heels LivePose (compatibility)",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
+                if(broadcastBones)ImGui.TextWrapped("Friends need compatible Heels LivePose and PlayerSync, not XIVKit. Adaptive snapshots (up to 2/sec) preserve manual pose data; remote motion is limited by the sync channel.");
+                else ImGui.TextWrapped("Smooth sync: friends with XIVKit and live hair sync enabled render your correction locally, without broadcasting continuous bone updates.");
             }
             if(requested&&syncEnabled)ImGui.TextDisabled(syncStatus);
             if(requested&&!live.Running&&!busy&&ImGui.Button("Retry / rescan")){autoGate.Reset();nextAutoCheck=0;}

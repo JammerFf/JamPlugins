@@ -48,10 +48,14 @@ class HairBoneBroadcastTests
         publisher.Tick(Frame());
         Check(sets==1&&publisher.OwnsTag&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var first)&&HairBoneBroadcastCodec.Equivalent(first,composed),"Publish merged copy using current verified original tag");
         now=100;publisher.Tick(Frame(.3f,45));Check(sets==1,"Bound broadcast frequency");
-        now=1100;publisher.Tick(Frame(.3f,45));Check(sets==2,"Broadcast changed offsets after rate limit");
-        now=2200;publisher.Tick(Frame(.3f,45));Check(sets==2,"Do not rebroadcast unchanged offsets");
-        baseJson=Base("0.07");now=3300;publisher.Tick(Frame(.3f,45));Check(sets==3&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var manualUpdate)&&JsonNode.DeepEquals(Active(Parse(baseJson))[0],Active(Parse(manualUpdate!))[0]),"Refresh existing manual foot pose while adding hair correction");
-        Check(publisher.Clear()&&sets==4&&!publisher.OwnsTag&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var restored)&&HairBoneBroadcastCodec.Equivalent(baseJson,restored),"Stop restores fresh authoritative manual pose");
+        now=499;publisher.Tick(Frame(.3f,45));Check(sets==1,"Do not outrun the half-second moving snapshot budget");
+        now=500;publisher.Tick(Frame(.3f,45));Check(sets==2,"Significant movement uses the faster snapshot cadence");
+        now=1000;publisher.Tick(Frame(.3025f,46));Check(sets==2,"Small idle movements use a slower snapshot budget");
+        now=1500;publisher.Tick(Frame(.3025f,46));Check(sets==3,"Small movement eventually updates after idle interval");
+        now=2000;publisher.Tick(Frame(.3025f,46));Check(sets==3,"Do not rebroadcast unchanged offsets");
+        now=2200;publisher.Tick(Frame(.3025f,46));Check(sets==3,"Stable hair sends no additional data");
+        baseJson=Base("0.07");now=3300;publisher.Tick(Frame(.3f,45));Check(sets==4&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var manualUpdate)&&JsonNode.DeepEquals(Active(Parse(baseJson))[0],Active(Parse(manualUpdate!))[0]),"Refresh existing manual foot pose while adding hair correction");
+        Check(publisher.Clear()&&sets==5&&!publisher.OwnsTag&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var restored)&&HairBoneBroadcastCodec.Equivalent(baseJson,restored),"Stop restores fresh authoritative manual pose");
         now=4400;publisher.Tick(Frame());string otherTag=Tag(Base("0.11"));liveTag=otherTag;
         Check(publisher.Clear()&&liveTag==otherTag&&!publisher.OwnsTag,"Never clear or overwrite tag replaced by another writer");
         int prevSets=sets;now=5500;publisher.Tick(Frame());Check(sets==prevSets&&liveTag==otherTag,"Unknown or stale manual tag waits rather than being overwritten");
@@ -62,6 +66,15 @@ class HairBoneBroadcastTests
         baseJson=Base();liveTag=Tag(baseJson);now=8800;
         var failing=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;throw new InvalidOperationException("simulated failure after write");},()=>liveTag=null,()=>now);
         failing.Tick(Frame());Check(failing.OwnsTag,"Track attempted exact owned tag even if provider throws after writing");
+        // Zero/nonzero flapping must not cancel every scheduled Heels update.
+        now=10000;baseJson="{\"Frozen\":false}";liveTag=null;int before=sets;
+        var zeroPublisher=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;sets++;},()=>{liveTag=null;removes++;},()=>now);
+        zeroPublisher.Tick(Frame(.2f,52));Check(sets==before+1,"Initial moving correction is published");
+        now+=100;zeroPublisher.Tick(Frame(0,0));Check(zeroPublisher.OwnsTag&&liveTag is not null,"Transient zero snapshot respects moving rate limit");
+        now+=400;zeroPublisher.Tick(Frame(0,0));Check(!zeroPublisher.OwnsTag&&liveTag is null,"Settled zero restores the manual baseline");
+        now+=100;zeroPublisher.Tick(Frame(.2f,52));Check(sets==before+1,"Zero clear also consumes snapshot budget");
+        now+=400;zeroPublisher.Tick(Frame(.2f,52));Check(sets==before+2,"New movement resumes within the bounded cadence");
+        Check(zeroPublisher.Clear()&&liveTag is null,"Explicit disable clears immediately, even during cooldown");
         Console.WriteLine($"Hair bone broadcast: {checks} offline checks passed.");
     }
 }
