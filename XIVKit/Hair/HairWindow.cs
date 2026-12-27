@@ -177,11 +177,13 @@ internal sealed class HairWindow : IDisposable
         try{return active is not null?StillActive():Capture()==expected.Snapshot;}catch{return false;}
     }
     bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(p.InternalName,"Brio",StringComparison.OrdinalIgnoreCase)));
+    HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra);
+    HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne):null;
     void StartLive()
     {
         if(scanned is not { } old||old.LiveChains.Length==0)return;
-        var settings=new HairPoseSolver.Settings(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra);
-        var hairA=liveHairA?new HairPoseSolver.HairALiftSettings(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne):null;
+        var settings=CurrentLiveSettings();
+        var hairA=CurrentParentSettings();
         var useMesh=hairA is null?liveMesh:hairA.Auto;var post=livePostPhysics;var drapedModel=previewModelBytes;
         Run(async()=>{
             var samples=useMesh?(hairA is not null?old.ParentSamples:drapedModel is not null?HairMeshClearance.Read(drapedModel,old.LiveChains.SelectMany(c=>c.NamedBones).Distinct()):old.MeshSamples):null;
@@ -245,46 +247,50 @@ internal sealed class HairWindow : IDisposable
                 if(ImGui.CollapsingHeader("Live bone correction (experimental)")){
                     ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics and cannot be saved as a static PMP. Clear manual posing offsets. Mesh envelopes account for ordinary current bone scaling; extreme scales or unsupported reference skeletons may still be refused.");
                     ImGui.TextDisabled($"{scan.LiveChains.Length} compatible back chain(s); {scan.MeshSamples.Length} mesh samples.");
-                    ImGui.BeginDisabled(live.Running);
-                    ImGui.Checkbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
+                    bool running=live.Running,tuningChanged=false;
+                    bool ModeCheckbox(string label,ref bool value){
+                        ImGui.BeginDisabled(running);bool changed=ImGui.Checkbox(label,ref value);ImGui.EndDisabled();return changed;
+                    }
+                    if(running)ImGui.TextWrapped("Sliders update live. Stop correction to change mode checkboxes.");
+                    ModeCheckbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
                     if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
-                    ImGui.Checkbox("Hair A lift (experimental)",ref liveHairA);
+                    ModeCheckbox("Hair A lift (experimental)",ref liveHairA);
                     if(liveHairA){
                         ImGui.TextWrapped("Lift the verified standard Hair A bone and its hair-only descendants without rotating Hair A. Optional combined mode also adjusts the custom physics chain. Clear manual offsets first.");
-                        ImGui.Checkbox("Automatically find minimum lift",ref liveHairAAuto);
-                        ImGui.Checkbox("Use body-relative outward direction",ref liveHairABack);
-                        ImGui.SliderFloat(liveHairAAuto?"Maximum Hair A lift (m)":"Manual Hair A lift (m)",ref liveHairALift,0,.45f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                        ImGui.Checkbox("Also correct custom hair chain (combined)",ref liveHairACombine);
+                        ModeCheckbox("Automatically find minimum lift",ref liveHairAAuto);
+                        ModeCheckbox("Use body-relative outward direction",ref liveHairABack);
+                        tuningChanged|=ImGui.SliderFloat(liveHairAAuto?"Maximum Hair A lift (m)":"Manual Hair A lift (m)",ref liveHairALift,0,.45f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        ModeCheckbox("Also correct custom hair chain (combined)",ref liveHairACombine);
                         if(liveHairACombine){
-                            ImGui.Checkbox("Head-turn only: local red / X axis",ref liveRedOnly);
-                            ImGui.Checkbox("Fade chain correction when prone",ref liveSuppressProne);
-                            if(liveRedOnly){ImGui.Checkbox("Reverse red-axis direction",ref liveReverseRed);ImGui.TextWrapped("Turns the custom root as a whole; no independent child movement or curling.");}
-                            ImGui.SliderFloat("Chain strength",ref liveCombinedStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
-                            if(!liveRedOnly)ImGui.SliderFloat("Max chain move (m)",ref liveCombinedMove,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                            ImGui.SliderFloat("Max chain turn (deg)",ref liveCombinedTurn,0,100,"%.0f",ImGuiSliderFlags.AlwaysClamp);
+                            ModeCheckbox("Head-turn only: local red / X axis",ref liveRedOnly);
+                            ModeCheckbox("Fade chain correction when prone",ref liveSuppressProne);
+                            if(liveRedOnly){ModeCheckbox("Reverse red-axis direction",ref liveReverseRed);ImGui.TextWrapped("Turns the custom root as a whole; no independent child movement or curling.");}
+                            tuningChanged|=ImGui.SliderFloat("Chain strength",ref liveCombinedStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
+                            if(!liveRedOnly)tuningChanged|=ImGui.SliderFloat("Max chain move (m)",ref liveCombinedMove,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                            tuningChanged|=ImGui.SliderFloat("Max chain turn (deg)",ref liveCombinedTurn,0,100,"%.0f",ImGuiSliderFlags.AlwaysClamp);
                         }
-                        if(liveHairAAuto){ImGui.TextDisabled($"{scan.ParentSamples.Length} candidate mesh samples (verified at start).");ImGui.SliderFloat("Hair A collision clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);ImGui.SliderFloat("Extra upper-back / neck clearance (m)",ref liveUpperExtra,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);}
+                        if(liveHairAAuto){ImGui.TextDisabled($"{scan.ParentSamples.Length} candidate mesh samples (verified at start).");tuningChanged|=ImGui.SliderFloat("Hair A collision clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);tuningChanged|=ImGui.SliderFloat("Extra upper-back / neck clearance (m)",ref liveUpperExtra,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);}
                     }else{
-                    ImGui.Checkbox("Translate hair roots",ref liveTranslateRoot);
-                    ImGui.Checkbox("Rotate with corrected chain",ref liveRotate);
-                    ImGui.Checkbox("Follow native spine targets",ref liveFollowAnchors);
-                    if(ImGui.Checkbox("Hug back with lower bones (experimental)",ref liveBackHug)&&!liveBackHug){liveChild=Math.Min(liveChild,.24f);liveTurn=Math.Min(liveTurn,60f);}
+                    ModeCheckbox("Translate hair roots",ref liveTranslateRoot);
+                    ModeCheckbox("Rotate with corrected chain",ref liveRotate);
+                    ModeCheckbox("Follow native spine targets",ref liveFollowAnchors);
+                    if(ModeCheckbox("Hug back with lower bones (experimental)",ref liveBackHug)&&!liveBackHug){liveChild=Math.Min(liveChild,.24f);liveTurn=Math.Min(liveTurn,60f);}
                     if(liveBackHug){
                         ImGui.TextWrapped("Lower bones seek the posed back surface in both directions. Root clearance remains independent. Allows more child translation and deformation.");
-                        ImGui.SliderFloat("Lower back clearance (m)",ref liveDrapeClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                        ImGui.SliderFloat("Back hug strength",ref liveDrapeStrength,0,1,"%.2f",ImGuiSliderFlags.AlwaysClamp);
+                        tuningChanged|=ImGui.SliderFloat("Lower back clearance (m)",ref liveDrapeClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        tuningChanged|=ImGui.SliderFloat("Back hug strength",ref liveDrapeStrength,0,1,"%.2f",ImGuiSliderFlags.AlwaysClamp);
                     }
-                    ImGui.BeginDisabled(scan.MeshSamples.Length==0);ImGui.Checkbox("Mesh-envelope clearance (approximate)",ref liveMesh);ImGui.EndDisabled();
-                    ImGui.SliderFloat("Live strength",ref liveStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Live back clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Extra upper-back / neck clearance (m)",ref liveUpperExtra,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.BeginDisabled(scan.MeshSamples.Length==0);ModeCheckbox("Mesh-envelope clearance (approximate)",ref liveMesh);ImGui.EndDisabled();
+                    tuningChanged|=ImGui.SliderFloat("Live strength",ref liveStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
+                    tuningChanged|=ImGui.SliderFloat("Live back clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    tuningChanged|=ImGui.SliderFloat("Extra upper-back / neck clearance (m)",ref liveUpperExtra,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
                     if(liveUpperExtra>0)ImGui.TextWrapped("Adds clearance only above the middle spine, including the neck. Use with Back Hug to avoid lifting the lower hair. Large values or root moves may detach hair from the scalp.");
-                    ImGui.SliderFloat("Max root move (m)",ref liveRoot,0,.25f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Max child move (m)",ref liveChild,.02f,liveBackHug?.40f:.24f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Max rotation (deg)",ref liveTurn,0,liveBackHug?100:60,"%.0f",ImGuiSliderFlags.AlwaysClamp);
+                    tuningChanged|=ImGui.SliderFloat("Max root move (m)",ref liveRoot,0,.25f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    tuningChanged|=ImGui.SliderFloat("Max child move (m)",ref liveChild,.02f,liveBackHug?.40f:.24f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    tuningChanged|=ImGui.SliderFloat("Max rotation (deg)",ref liveTurn,0,liveBackHug?100:60,"%.0f",ImGuiSliderFlags.AlwaysClamp);
                     }
-                    ImGui.BeginDisabled(scan.LiveChains.Length==0);if(ImGui.Button("Start live correction"))StartLive();ImGui.EndDisabled();
-                    ImGui.EndDisabled();
+                    if(running&&tuningChanged)live.UpdateTuning(CurrentLiveSettings(),CurrentParentSettings());
+                    ImGui.BeginDisabled(running||scan.LiveChains.Length==0);if(ImGui.Button("Start live correction"))StartLive();ImGui.EndDisabled();
                     if(live.Running){ImGui.SameLine();if(ImGui.Button("Stop live correction"))StopLive();}
                     ImGui.TextWrapped(live.Status);
                     if(live.Running)ImGui.TextDisabled($"Corrected bones: {live.CorrectedBones}");

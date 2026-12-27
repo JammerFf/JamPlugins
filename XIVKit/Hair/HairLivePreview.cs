@@ -167,10 +167,15 @@ internal sealed unsafe class HairLivePreview : IDisposable
         }
     }
 
-    public void UpdateSettings(HairPoseSolver.Settings settings)
+    // Managed-only update from the UI; the same gate protects each native correction frame.
+    // No rebinding, native access, hook changes or pose writes are performed here.
+    public void UpdateTuning(HairPoseSolver.Settings requested,HairPoseSolver.HairALiftSettings? parent)
     {
-        if(!framework.IsInFrameworkUpdateThread)throw new InvalidOperationException("Update live settings on the framework thread.");
-        lock(gate)this.settings=settings;
+        lock(gate){
+            if(!running||disposed)return;
+            settings=HairPoseSolver.Retune(settings,requested);
+            if(hairALift is { } current&&parent is not null)hairALift=HairPoseSolver.Retune(current,parent);
+        }
     }
 
     // Only reacquired SDK-managed object and skeleton handles, all on the framework thread.

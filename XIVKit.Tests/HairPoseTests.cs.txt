@@ -17,6 +17,17 @@ class HairPoseTests
  static bool Near(Vector3 a,Vector3 b,float tol=.0001f)=>Vector3.Distance(a,b)<tol;
  static void Main(){
  var frames=Body();var chain=Rig();var opt=new Settings(.85f,.12f,.06f,.18f,35,true,true,true);
+ var live=Retune(opt,new Settings(1,.08f,.12f,.20f,50,false,false,false,true,.075f,.4f,.03f));
+ Check(live.Strength==1&&live.Clearance==.08f&&live.MaxRootTranslation==.12f&&live.MaxChildTranslation==.20f&&live.MaxRotationDegrees==50&&live.ExtraUpperClearance==.03f&&live.TranslateRoot&&live.Rotate&&live.FollowAnchors&&!live.BackHug,"Live numeric updates preserve bound chain mode flags");
+ Check(live.DrapeClearance==.075f&&live.DrapeStrength==.4f,"Live drape sliders update together");
+ var cappedTuning=Retune(live,live with{Strength=float.NaN,MaxChildTranslation=1,MaxRotationDegrees=150,ExtraUpperClearance=-1});
+ Check(cappedTuning.Strength==1&&cappedTuning.MaxChildTranslation==.24f&&cappedTuning.MaxRotationDegrees==60&&cappedTuning.ExtraUpperClearance==0,"Live chain tuning clamps values, ignores NaN and respects mode bounds");
+ var hug=Retune(opt with{BackHug=true},live with{MaxChildTranslation=1,MaxRotationDegrees=150});
+ Check(hug.BackHug&&hug.MaxChildTranslation==.40f&&hug.MaxRotationDegrees==100,"Live back hug preserves its separate bounds");
+ var parentTune=new HairALiftSettings(.2f,true,true,true,.60f,.08f,75,true,false,true);
+ var tunedParent=Retune(parentTune,new HairALiftSettings(.13f,false,false,false,.92f,.048f,24,false,true,false));
+ Check(tunedParent.Amount==.13f&&tunedParent.ChainStrength==.92f&&tunedParent.ChainMove==.048f&&tunedParent.ChainRotation==24&&tunedParent.Auto&&tunedParent.BodyRelative&&tunedParent.Combine&&tunedParent.RedOnly&&!tunedParent.ReverseRed&&tunedParent.SuppressProne,"Live Hair A and chain sliders update without switching bound modes");
+ Check(Retune(tunedParent,tunedParent with{Amount=-.2f,ChainStrength=float.PositiveInfinity,ChainMove=1,ChainRotation=300})==(tunedParent with{Amount=0,ChainMove=.20f,ChainRotation=100}),"Hair A live tuning bounds and nonfinite fallback");
  var result=Solve(frames,[chain],opt);Check(result.Length==3,"Three compatible hair bones returned");
  Check(result[0].Position.Z<frames[chain.NamedBones[0]].Position.Z,"Root lifted toward actual posterior rather than through neck");
  Check(result[1].Position.Z<-.05f&&result[2].Position.Z<-.03f,"Buried children move behind torso");
@@ -88,6 +99,10 @@ class HairPoseTests
  var weightedPoints=new[]{new WeightedPoint(new(0,1.30f,-.015f),.5f),new WeightedPoint(new(.01f,1.28f,-.015f),.5f),new WeightedPoint(new(-.01f,1.28f,-.015f),.5f)};
  var weightedLift=HairALiftWeighted(liftPose,[chain],opt,new(.3f,true,true),weightedPoints);
  Check(weightedLift is { } wlift&&wlift.Length()>autoLift!.Value.Length()*1.5f&&wlift.Length()<=.30001f,"Partially weighted hair requires more parent movement than wholly attached hair");
+ var changingCap=new HairALiftSettings(.3f,true,true);
+ var reducedCap=Retune(changingCap,changingCap with{Amount=.025f});
+ var afterDrag=HairALiftWeighted(liftPose,[chain],opt,reducedCap,weightedPoints);
+ Check(afterDrag is { } drag&&drag.Length()<=.02501f&&drag.Length()<weightedLift!.Value.Length(),"Dragging the auto lift cap changes the next solve of the same pose");
  var weakCap=HairALiftWeighted(liftPose,[chain],opt,new(.05f,true,true),weightedPoints);
  Check(weakCap is { } wc&&wc.Length()<=.05001f,"Weighted automated correction respects its movement cap");
  Check(HairALiftWeighted(liftPose,[chain],opt,new(.3f,true,true),weightedPoints.Take(2).ToArray())==null,"Weighted solve requires an actual sample set");
@@ -100,6 +115,8 @@ class HairPoseTests
  var redRight=Body();redRight["j_kao"]=redRight["j_kao"] with{Rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitY,.9f)};
  var redL=RedAxisHeadTurn(redLeft,[chain],neutral,neutral,1,100);var redR=RedAxisHeadTurn(redRight,[chain],neutral,neutral,1,100);
  Check(redL is >50 and <53&&redR is <-50 and >-53,"Sideways head turns give opposite signed local red-axis angles");
+ var redTuning=Retune(parentTune,parentTune with{ChainStrength=1,ChainRotation=15});
+ Check(RedAxisHeadTurn(redLeft,[chain],neutral,neutral,redTuning.ChainStrength,redTuning.ChainRotation)==15f,"Live maximum-turn slider changes the next red-axis solve");
  Check(RedAxisHeadTurn(redLeft,[chain],neutral,neutral,1,30)==30f&&RedAxisHeadTurn(redRight,[chain],neutral,neutral,1,30,true)==30f,"Red-axis angle is bounded and direction is reversible");
  var sourceOrientation=Quaternion.CreateFromAxisAngle(Vector3.UnitZ,.7f);var localResult=ApplyRedAxis(sourceOrientation,50);
  var localDelta=Quaternion.Normalize(Quaternion.Conjugate(sourceOrientation)*localResult);

@@ -19,6 +19,23 @@ public static class HairPoseSolver
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
         bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f);
     public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true,bool Combine=false,float ChainStrength=.60f,float ChainMove=.08f,float ChainRotation=75f,bool RedOnly=true,bool ReverseRed=false,bool SuppressProne=true);
+    // Live tuning changes only numeric settings. Preserve the binding-dependent mode flags.
+    static float TuningValue(float value,float previous,float min,float max)
+        =>float.IsFinite(value)?Math.Clamp(value,min,max):previous;
+    public static Settings Retune(Settings current,Settings requested)=>current with{
+        Strength=TuningValue(requested.Strength,current.Strength,.1f,1f),
+        Clearance=TuningValue(requested.Clearance,current.Clearance,.035f,.20f),
+        MaxRootTranslation=TuningValue(requested.MaxRootTranslation,current.MaxRootTranslation,0,.25f),
+        MaxChildTranslation=TuningValue(requested.MaxChildTranslation,current.MaxChildTranslation,.02f,current.BackHug?.40f:.24f),
+        MaxRotationDegrees=TuningValue(requested.MaxRotationDegrees,current.MaxRotationDegrees,0,current.BackHug?100f:60f),
+        DrapeClearance=TuningValue(requested.DrapeClearance,current.DrapeClearance,.035f,.20f),
+        DrapeStrength=TuningValue(requested.DrapeStrength,current.DrapeStrength,0,1f),
+        ExtraUpperClearance=TuningValue(requested.ExtraUpperClearance,current.ExtraUpperClearance,0,.20f)};
+    public static HairALiftSettings Retune(HairALiftSettings current,HairALiftSettings requested)=>current with{
+        Amount=TuningValue(requested.Amount,current.Amount,0,.45f),
+        ChainStrength=TuningValue(requested.ChainStrength,current.ChainStrength,.1f,1f),
+        ChainMove=TuningValue(requested.ChainMove,current.ChainMove,0,.20f),
+        ChainRotation=TuningValue(requested.ChainRotation,current.ChainRotation,0,100f)};
     public readonly record struct WeightedPoint(Vector3 Position,float LiftWeight);
     // Only the canonical hair parent and hair-named descendants may be propagated. No head/body ancestors.
     public static int[] HairADescendants(string[] names,int[] parents,int root)
