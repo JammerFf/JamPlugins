@@ -66,6 +66,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
     bool captureBroadcast;
     HairBoneSyncFrame? broadcastFrame;
     long nextBroadcastSample;
+    readonly HairCalibrationCapture calibration=new();
+    public bool CalibrationActive{get{lock(gate)return calibration.Active;}}
+    public int CalibrationClips{get{lock(gate)return calibration.ClipCount;}}
+    public string CalibrationStatus{get{lock(gate)return calibration.Status;}}
 
     readonly record struct PoseIdentity(nint Pose,nint Skeleton,nint Bones,nint Parents,nint Model,int Count);
     readonly record struct Identity(nint Actor,nint Draw,nint Skeleton,nint Partials,int Count,int HairPartial,PoseIdentity Body,PoseIdentity Hair);
@@ -655,6 +659,59 @@ internal sealed unsafe class HairLivePreview : IDisposable
         correctedBones=owned.Count;
     }
 
+    public bool BeginCalibration(string label,HairCalibrationCapture.Asset assets)
+    {
+        lock(gate){
+            if(remote||!running||!usePostPhysics||hairALift is not {Auto:true,BodyRelative:true,Combine:true,RedOnly:true} lift||neutralHead is not { } head||neutralTorso is not { } torso)
+                return false;
+            return calibration.Begin(label,new(assets,settings,lift,chains,head,torso),Environment.TickCount64);
+        }
+    }
+    public void CancelCalibration(){lock(gate)calibration.Abort("Capture cancelled; earlier completed clips kept.");}
+    public void ClearCalibration(){lock(gate)calibration.Clear();}
+    public byte[] ExportCalibration(){lock(gate)return calibration.Export();}
+
+    sealed record CalibrationInput(long At,Dictionary<string,HairCalibrationCapture.Pose> Baseline);
+    static HairCalibrationCapture.Pose CalibrationPose(hkQsTransformf f){
+        if(!Valid(f))throw new InvalidOperationException("Invalid capture transform.");
+        return HairCalibrationCapture.Pose.From(new HairPoseSolver.PoseFrame(Position(f),Rotation(f)){Scale=Scale(f)});
+    }
+    // Same-frame baseline, with only proven owned lift/rotation removed.
+    // Read all selected chain bones even if a bone has no mesh sample influence.
+    // Nothing is allocated or read on normal frames without active capture.
+    CalibrationInput? PrepareCalibration(hkQsTransformf* body,hkQsTransformf* hair,hkQsTransformf baseline,Vector3 prior)
+    {
+        if(remote||!calibration.Active)return null;
+        long now=Environment.TickCount64;
+        if(!calibration.WantsFrame(now))return null;
+        try{
+            var input=new Dictionary<string,HairCalibrationCapture.Pose>(StringComparer.Ordinal);
+            foreach(string name in BodyNames)if(bodyIndices.TryGetValue(name,out int i))input.Add(name,CalibrationPose(body[i]));
+            input.Add("j_kami_a",CalibrationPose(baseline));
+            foreach(var (name,index) in hairIndices.OrderBy(p=>p.Key,StringComparer.Ordinal)){
+                var original=UndoRedTransform(index,hair[index],hair);
+                if(liftedHairIndices.Contains(index))original=WithOffset(original,-prior);
+                input.Add(name,CalibrationPose(original));
+            }
+            return new(now,input);
+        }catch{calibration.Abort("Could not verify the capture baseline. Earlier clips kept; retry with correction running.");return null;}
+    }
+    // Capture only after the existing verified writes completed. Errors never
+    // change the local solver or its ownership/restoration decisions.
+    void CaptureCalibration(CalibrationInput? input,Vector3 offset,float angle,int sampleCount)
+    {
+        if(input is null||remote||!calibration.Active)return;
+        try{
+            Reacquire(out _,out _,out var body,out var hair,true);
+            var records=new List<HairCalibrationCapture.Bone>();
+            foreach(string name in BodyNames)if(bodyIndices.TryGetValue(name,out int i))
+                records.Add(new(name,input.Baseline[name],CalibrationPose(body[i])));
+            records.Add(new("j_kami_a",input.Baseline["j_kami_a"],CalibrationPose(body[hairAIndex])));
+            foreach(var (name,index) in hairIndices.OrderBy(p=>p.Key,StringComparer.Ordinal))
+                records.Add(new(name,input.Baseline[name],CalibrationPose(hair[index])));
+            calibration.Add(input.At,settings,hairALift!,offset,angle,sampleCount,records.ToArray());
+        }catch{calibration.Abort("Could not verify the corrected capture sample. Earlier clips kept; retry with correction running.");}
+    }
     void FrameHairA(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
         var current=bodyModel[hairAIndex];if(!Valid(current))throw new InvalidOperationException("Hair A transform is invalid.");
@@ -662,6 +719,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         foreach(var name in owned.Keys.ToArray())if(!hairIndices.TryGetValue(name,out int index)||!Near(hairModel[index],owned[name].Written))owned.Remove(name);
         var baseline=hairAOwned is { } own&&Near(current,own.Written)?own.Original:current;
         Vector3 prior=Position(current)-Position(baseline);
+        var captureInput=PrepareCalibration(bodyModel,hairModel,baseline,prior);
         var frames=new Dictionary<string,HairPoseSolver.PoseFrame>(StringComparer.Ordinal);
         foreach(var (name,index) in bodyIndices){var f=bodyModel[index];if(!Valid(f))throw new InvalidOperationException("Body pose contains unsupported transforms.");var affected=hairADescendants.Contains(index);var scale=hairALift!.Auto&&(affected||name is "j_sebo_a" or "j_sebo_b" or "j_sebo_c" or "j_kubi")?Scale(f):Vector3.One;if(!HairPoseSolver.SupportedScale(scale))throw new InvalidOperationException("Unsupported scaling for automatic Hair A lift; try manual lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affected?prior:Vector3.Zero),Rotation(f)){Scale=scale};}
         foreach(var (name,index) in hairIndices)if(liftedHairIndices.Contains(index)){var f=mode.RedOnly?UndoRedTransform(index,hairModel[index],hairModel):hairModel[index];if(!Valid(f)||hairALift!.Auto&&!HairPoseSolver.SupportedScale(Scale(f)))throw new InvalidOperationException("Unsupported hair transform for automatic lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-prior,Rotation(f)){Scale=hairALift!.Auto?Scale(f):Vector3.One};}
@@ -711,6 +769,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 smoothedRed=HairMotionFilter.Angle(smoothedRed,angle,elapsed,settings.SmoothingSeconds,settings.IdleDeadband*200f,mode.ChainRotation,fading);
                 angle=smoothedRed.Value;
                 FrameRedOnly(syncedHair,syncedHairModel,angle);
+                CaptureCalibration(captureInput,offset,angle,points.Length);
                 if(captureBroadcast&&!remote)SampleBroadcast(offset,angle);
                 correctedBones+=parentCount;status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); local red/X {angle:+0.0;-0.0;0.0} deg, {owned.Count} root(s).";return;
             }
@@ -784,6 +843,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
 
     void StopCore(string message,bool restore)
     {
+        calibration.Abort("Live correction stopped or appearance changed; earlier completed clips kept.");
         if(running)framework.Update-=OnUpdate;
         running=false;
         // Only unregister this session; the dispatcher retires its single hook outside the detour.

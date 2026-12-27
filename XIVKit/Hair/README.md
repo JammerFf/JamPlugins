@@ -2,6 +2,10 @@
 
 Enable Live hair correction in `/xivkit` to start correction and select smooth PlayerSync sharing. It is off by default for new installs. Sync can be disabled independently in Configure. Fallback via Heels LivePose is optional; when smooth sync is preferred, compatible XIVKit recipients with the matching LivePose patch use the local solver while other recipients use snapshots. The patch installer is optional and only accepts the verified Simple Heels version. Static physics preview/export is hidden from the current UI.
 
+## Export solver changes as PMP (testing)
+
+Calibration capture only: enable the normal live correction with automatic body-relative Hair A and combined red-axis root rotation. Choose a pose label, click Capture pose, and use the two-second countdown to position the character. The next six seconds record up to 60 verified model-space samples. Repeat for different poses without changing the hairstyle or body assets. Save capture set writes a local JSON file explicitly chosen by the user; no automatic upload, native file edit, or PMP is produced. Data includes asset hashes, known rig/anchor layout, solver settings, baseline and corrected hair/torso poses, lift and red/X angle. It does not contain character names, actor IDs, game-world location, chat, source file paths or pointers. Changing the appearance or active settings aborts the current clip and preserves completed clips.
+
 ## Historical static physics experiments (not exposed in current UI)
 
 Enable the optional Hair Collision feature in `/xivkit`, then open `/xivkit hair`. Scan the current hair; Preview on character; look up, turn and walk to compare. Clear preview or close the feature to restore the original. Save a local PMP only if the preview helps; keep the original hair and body mods enabled and import the physics-only PMP at a higher priority. The preview is never written to the source mod. Shared collections require explicit opt-in; pause appearance sync before previewing. The prototype is disabled by default and has no hooks or background processing without a preview.

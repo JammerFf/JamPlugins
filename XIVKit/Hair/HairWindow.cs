@@ -54,6 +54,8 @@ internal sealed partial class HairWindow : IDisposable
     float drapeAmount=.20f;
     string status="Scan your current hairstyle.";
     string[] variantNotes=[];
+    int calibrationLabel;
+    string calibrationMessage="";
     record Snapshot(ushort Player,ulong ObjectId,Guid Collection,string Hair,string Body,string Model,string HairSource,string BodySource,string ModelSource);
     record Scan(Snapshot Snapshot,HairCollision.Summary Summary,string HairHash,string BodyHash,string ModelHash,string ReferenceHash,bool StockBody,HairPoseSolver.Chain[] LiveChains,HairMeshClearance.Sample[] MeshSamples,string[] ModelBones,HairMeshClearance.Sample[] ParentSamples,string? MeshError,string? ParentSampleError);
     Scan? scanned;
@@ -432,6 +434,33 @@ internal sealed partial class HairWindow : IDisposable
                     if(live.Running)ImGui.TextDisabled($"Corrected bones: {live.CorrectedBones}");
                 }
                 // Static physics experiments are not exposed in the live correction UI.
+                if(ImGui.CollapsingHeader("Export solver changes as PMP (testing)")){
+                    ImGui.TextWrapped("Step 1: sample native hair and the live solver output. PMP export is not implemented yet. Record one pose at a time with the recommended live correction enabled; keep your hair/body and settings unchanged.");
+                    ImGui.BeginDisabled(live.CalibrationActive);
+                    ImGui.Combo("Pose to capture",ref calibrationLabel,HairCalibrationCapture.Labels,HairCalibrationCapture.Labels.Length);
+                    ImGui.BeginDisabled(!live.Running||scanned is null||live.CalibrationClips>=HairCalibrationCapture.MaxClips);
+                    if(ImGui.Button("Capture pose (6 seconds)")&&scanned is { } target){
+                        bool started=live.BeginCalibration(HairCalibrationCapture.Labels[Math.Clamp(calibrationLabel,0,HairCalibrationCapture.Labels.Length-1)],new(target.ModelHash,target.HairHash,target.BodyHash));
+                        calibrationMessage=started?"":"Could not start: use post-physics + automatic body-relative Hair A + red-axis combined mode, with a matching hair/body capture set.";
+                    }
+                    ImGui.EndDisabled();
+                    ImGui.BeginDisabled(live.CalibrationClips==0);
+                    if(ImGui.Button("Save capture set (.json)")){
+                        dialogs.SaveFileDialog("Save local hair calibration data",".json","Hair calibration samples",".json",(ok,p)=>{
+                            if(!ok)return;
+                            try{byte[] bytes=live.ExportCalibration();using var file=new FileStream(p,FileMode.CreateNew,FileAccess.Write);file.Write(bytes);calibrationMessage="Capture set saved locally.";}
+                            catch(Exception e){calibrationMessage=e is IOException?"Choose a new filename; existing captures are not overwritten.":"Could not save capture set.";}
+                        });
+                    }
+                    ImGui.SameLine();
+                    if(ImGui.Button("Clear capture set")){live.ClearCalibration();calibrationMessage="";}
+                    ImGui.EndDisabled();
+                    ImGui.EndDisabled();
+                    if(live.CalibrationActive&&ImGui.Button("Cancel capture")){live.CancelCalibration();calibrationMessage="";}
+                    ImGui.TextWrapped(live.CalibrationStatus);
+                    ImGui.TextDisabled($"{live.CalibrationClips}/{HairCalibrationCapture.MaxClips} completed clips; local only.");
+                    if(calibrationMessage.Length>0)ImGui.TextWrapped(calibrationMessage);
+                }
             ImGui.EndDisabled();dialogs.Draw();
         }ImGui.End();RememberPreferences();if(!show)TryClose();
     }

@@ -45,6 +45,39 @@ class HairPoseTests
      (personalized with{LiveEnabled=false}).Write(cfgFile);
      Check(HairPreferences.Read(cfgFile)!.LiveEnabled==false,"Unchecking live correction persists across restarts");
  }finally{if(System.IO.File.Exists(cfgFile))System.IO.File.Delete(cfgFile);}
+ var capture=new HairCalibrationCapture();
+ var asset=new HairCalibrationCapture.Asset(new string('A',64),new string('B',64),new string('C',64));
+ var bind=new HairCalibrationCapture.Binding(asset,defaults.Pose!,defaults.Lift!,[Rig()],F(0,1.6f,0),F(0,1.32f,0));
+ var original=HairCalibrationCapture.Pose.From(F(0,1,0));
+ var corrected=HairCalibrationCapture.Pose.From(F(0,1,.1f));
+ var bones=new HairCalibrationCapture.Bone[]{new("j_kami_a",original,corrected),new("j_ex_h0001_ke_a",original,corrected)};
+ Check(!capture.Begin("unlabelled",bind,0),"Capture accepts only predefined labels");
+ Check(!capture.Begin("Standing neutral",bind with{Asset=asset with{HairHash="invalid"}},0),"Capture refuses unverified asset hashes");
+ Check(capture.Begin("Standing neutral",bind,1000)&&!capture.WantsFrame(2999)&&capture.WantsFrame(3000),"Capture waits two seconds for pose preparation");
+ Check(!capture.Begin("Standing look up",bind,3001),"Overlapping captures cannot overwrite an active clip");
+ capture.Add(3000,bind.Settings,bind.Lift,new(0,0,.1f),12,370,bones);
+ Check(!capture.WantsFrame(3050)&&capture.WantsFrame(3100),"Capture sampling limited to ten Hz");
+ for(int t=3100;t<9000;t+=100)capture.Add(t,bind.Settings,bind.Lift,new(0,0,.1f),12,370,bones);
+ Check(!capture.Active&&capture.ClipCount==1,"Capture stops at 60 samples and stores one complete labelled clip");
+ using(var document=System.Text.Json.JsonDocument.Parse(capture.Export())){
+     var root=document.RootElement;var clip=root.GetProperty("Clips")[0];var frame=clip.GetProperty("Frames")[0];
+     Check(root.GetProperty("Schema").GetInt32()==1&&clip.GetProperty("Label").GetString()=="Standing neutral"&&clip.GetProperty("Frames").GetArrayLength()==60,"Export contains schema, fixed label and bounded sample count");
+     Check(frame.GetProperty("Bones")[0].GetProperty("Baseline").GetProperty("Z").GetSingle()==0&&MathF.Abs(frame.GetProperty("Bones")[0].GetProperty("Corrected").GetProperty("Z").GetSingle()-.1f)<.00001f,"Export preserves native baseline and corrected output separately");
+     Check(frame.GetProperty("AppliedLift").GetProperty("Z").GetSingle()==.1f&&frame.GetProperty("AppliedRedDegrees").GetSingle()==12,"Export records applied model-space correction and angle");
+     Check(!root.ToString().Contains("ObjectId")&&!root.ToString().Contains("Address")&&!root.ToString().Contains("PlayerIndex"),"Capture JSON contains no actor identity or native pointer");
+ }
+ Check(!capture.Begin("Standing look right",bind with{Asset=asset with{HairHash=new string('D',64)}},10000)&&capture.ClipCount==1,"Changed appearance does not mix data across capture set");
+ Check(capture.Begin("Standing look left",bind,10000),"Second labelled clip for same assets permitted");
+ capture.Add(12000,bind.Settings with{Clearance=.15f},bind.Lift,Vector3.Zero,0,370,bones);
+ Check(!capture.Active&&capture.ClipCount==1,"Changed settings discard partial clip without deleting completed data");
+ Check(capture.Begin("Prone / head movement",bind,20000),"Prone label accepted");
+ capture.Add(22000,bind.Settings,bind.Lift,Vector3.Zero,float.NaN,370,bones);
+ Check(!capture.Active&&capture.ClipCount==1,"Non-finite samples refused without disturbing completed clips");
+ Check(capture.Begin("Sitting / head movement",bind,30000),"Sitting label accepted");
+ capture.Add(32000,bind.Settings,bind.Lift,Vector3.Zero,0,370,bones);
+ capture.Abort("Appearance changed");
+ Check(!capture.Active&&capture.ClipCount==1,"Stopping capture keeps finished clips only");
+ capture.Clear();Check(capture.ClipCount==0&&!capture.Active,"Explicit clear resets local capture set");
  var gate=new HairAutoGate<string>();
  Check(!gate.CanAttempt("hair A",0)&&!gate.CanAttempt("hair A",500)&&gate.CanAttempt("hair A",750),"Auto enable waits for stable resource identity");
  gate.Failed(true,800);Check(!gate.CanAttempt("hair A",1000)&&gate.CanAttempt("hair A",2750),"Transient failure retries only after cooldown");
