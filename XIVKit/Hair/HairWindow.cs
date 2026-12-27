@@ -236,7 +236,7 @@ internal sealed class HairWindow : IDisposable
                 ImGui.SameLine();ImGui.BeginDisabled(active is null||live.Running);if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed hair preview",".pmp","Hair Collision Fix",".pmp",(ok,p)=>{if(ok)Save(p);});ImGui.EndDisabled();
                 if(live.Running&&ImGui.Button("Stop live correction##HairEmergency"))StopLive();
                 if(ImGui.CollapsingHeader("Live bone correction (experimental)")){
-                    ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics and cannot be saved as a static PMP. Clear manual posing offsets. If mesh mode refuses scaled poses, temporarily disable Customize+ for the test.");
+                    ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics and cannot be saved as a static PMP. Clear manual posing offsets. Mesh envelopes account for ordinary current bone scaling; extreme scales or unsupported reference skeletons may still be refused.");
                     ImGui.TextDisabled($"{scan.LiveChains.Length} compatible back chain(s); {scan.MeshSamples.Length} mesh samples.");
                     ImGui.BeginDisabled(live.Running);
                     ImGui.Checkbox("Translate hair roots",ref liveTranslateRoot);

@@ -38,6 +38,15 @@ class HairPoseTests
  var baseOnly=Solve(broad,[chain],opt with{FollowAnchors=false,TranslateRoot=false});var envelope=new Dictionary<string,Vector3[]>{{chain.NamedBones[1],[new(0,0,.12f)]}};
  var mesh=Solve(broad,[chain],opt with{FollowAnchors=false,TranslateRoot=false},envelope);
  Check(mesh[1].Position.Z<baseOnly[1].Position.Z-.015f,"Optional geometry envelope catches clipping when bone center itself is clear");
+ var scaledHair= new Dictionary<string,PoseFrame>(broad);scaledHair[chain.NamedBones[1]]=scaledHair[chain.NamedBones[1]] with{Scale=new(1f,1f,1.5f)};
+ var meshScaled=Solve(scaledHair,[chain],opt with{FollowAnchors=false,TranslateRoot=false},envelope);
+ Check(meshScaled.Length==3&&meshScaled[1].Position.Z<mesh[1].Position.Z-.015f,"Scaled hair samples project through their current nonuniform scale");
+ var scaledBody=new Dictionary<string,PoseFrame>(broad);scaledBody["j_sebo_b"]=scaledBody["j_sebo_b"] with{Scale=new(1.5f,1,1)};scaledBody["j_sebo_c"]=scaledBody["j_sebo_c"] with{Scale=new(1.5f,1,1)};
+ var scaledBodyResult=Solve(scaledBody,[chain],opt with{FollowAnchors=false,TranslateRoot=false},envelope);
+ Check(scaledBodyResult.Length==3&&scaledBodyResult[1].Position.Z<mesh[1].Position.Z-.015f,"Scaled torso capsule increases clearance without refusing ordinary scale");
+ Check(SupportedScale(new(.94f,.777f,1.04f))&&!SupportedScale(new(0,1,1))&&!SupportedScale(new(1,5,1))&&!SupportedScale(new(float.NaN,1,1)),"Ordinary scale allowed, invalid or extreme values fail closed");
+ var unsupported=new Dictionary<string,PoseFrame>(broad);unsupported[chain.NamedBones[1]]=unsupported[chain.NamedBones[1]] with{Scale=new(0,1,1)};
+ Check(Solve(unsupported,[chain],opt,envelope).Length==0,"Invalid hair scale produces no corrections");
  var high=Body();high[chain.NamedBones[0]]=F(0,1.65f,-.2f);high[chain.NamedBones[1]]=F(0,1.25f,-.2f);high[chain.NamedBones[2]]=F(0,.91f,-.2f);
  var highRes=Solve(high,[chain],opt);Check(Near(highRes[0].Position,high[chain.NamedBones[0]].Position),"High already-clear root stays still despite anchor-driven child sway");
  var fallback=Body();fallback.Remove("j_mune_l");fallback.Remove("j_mune_r");Check(Solve(fallback,[chain],opt).Length==3,"Original back anchors disambiguate posterior if chest frames absent");

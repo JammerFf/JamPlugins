@@ -376,20 +376,21 @@ internal sealed unsafe class HairLivePreview : IDisposable
         foreach(var (name,index) in bodyIndices)
         {
             var f=bodyModel[index];if(!Valid(f))throw new InvalidOperationException("Body pose contains unsupported transforms.");
-            if(envelopes!=null&&Vector3.Distance(Scale(f),Vector3.One)>.025f)throw new InvalidOperationException("Mesh-aware correction requires near-unit body scale. Disable mesh clearance and retry.");
-            frames[name]=new(Position(f),Rotation(f));
+            var scale=envelopes!=null&&name is ("j_sebo_a" or "j_sebo_b" or "j_sebo_c" or "j_kubi")?Scale(f):Vector3.One;
+            if(!HairPoseSolver.SupportedScale(scale))throw new InvalidOperationException($"Unsupported body scale at {name}: {scale.X:F2}, {scale.Y:F2}, {scale.Z:F2}. Disable mesh clearance.");
+            frames[name]=new HairPoseSolver.PoseFrame(Position(f),Rotation(f)){Scale=scale};
         }
         var actual=new Dictionary<string,hkQsTransformf>(StringComparer.Ordinal);
         var baseline=new Dictionary<string,hkQsTransformf>(StringComparer.Ordinal);
         foreach(var (name,index) in hairIndices)
         {
             var f=hairModel[index];if(!Valid(f))throw new InvalidOperationException("Hair pose contains unsupported transforms.");
-            if(envelopes!=null&&Vector3.Distance(Scale(f),Vector3.One)>.025f)throw new InvalidOperationException("Mesh-aware correction requires near-unit hair scale. Disable mesh clearance and retry.");
+            if(envelopes!=null&&!HairPoseSolver.SupportedScale(Scale(f)))throw new InvalidOperationException($"Unsupported hair scale at {name}: {Scale(f).X:F2}, {Scale(f).Y:F2}, {Scale(f).Z:F2}. Disable mesh clearance.");
             actual[name]=f;
             // Undo only the mathematical contribution we can prove we own. If the game or
             // another pose plugin changed the value, adopt that value as the new baseline.
             if(owned.TryGetValue(name,out var old)&&Near(f,old.Written))f=old.Original;
-            baseline[name]=f;frames[name]=new(Position(f),Rotation(f));
+            baseline[name]=f;frames[name]=new HairPoseSolver.PoseFrame(Position(f),Rotation(f)){Scale=envelopes!=null?Scale(f):Vector3.One};
         }
         var solved=HairPoseSolver.Solve(frames,chains,settings,envelopes);
         if(solved.Length>hairIndices.Count)throw new InvalidDataException("Too many corrective bone transforms.");

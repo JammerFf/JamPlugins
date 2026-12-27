@@ -9,7 +9,10 @@ namespace JTweaks.Hair;
 /// not a previous correction, and apply results only to the same validated hair skeleton.</summary>
 public static class HairPoseSolver
 {
-    public readonly record struct PoseFrame(Vector3 Position, Quaternion Rotation);
+    public readonly record struct PoseFrame(Vector3 Position, Quaternion Rotation)
+    {
+        public Vector3 Scale { get; init; } = Vector3.One;
+    }
     public sealed record Anchor(string Bone, Vector3 Offset);
     public sealed record Chain(string[] NamedBones, Anchor?[] Anchors);
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
@@ -22,7 +25,9 @@ public static class HairPoseSolver
     private static bool Finite(float x)=>float.IsFinite(x);
     private static bool Finite(Vector3 v)=>Finite(v.X)&&Finite(v.Y)&&Finite(v.Z)&&v.LengthSquared()<10000f;
     private static bool RotationValid(Quaternion q)=>Finite(q.LengthSquared())&&q.LengthSquared() is >.9f and <1.1f;
-    private static bool FrameValid(PoseFrame f)=>Finite(f.Position)&&RotationValid(f.Rotation);
+    public static bool SupportedScale(Vector3 s)=>Finite(s)&&s.X is >=.25f and <=4f&&s.Y is >=.25f and <=4f&&s.Z is >=.25f and <=4f;
+    private static bool FrameValid(PoseFrame f)=>Finite(f.Position)&&RotationValid(f.Rotation)&&SupportedScale(f.Scale);
+    private static float RadiusFactor(PoseFrame f)=>Math.Clamp(MathF.Max(f.Scale.X,MathF.Max(f.Scale.Y,f.Scale.Z)),.6f,1.8f);
     private static bool Get(IReadOnlyDictionary<string,PoseFrame> frames,string name,out PoseFrame f)
         =>frames.TryGetValue(name,out f)&&FrameValid(f);
     private static bool Normalize(Vector3 v,out Vector3 n){n=default;float l=v.LengthSquared();if(!Finite(l)||l<1e-8f)return false;n=v/MathF.Sqrt(l);return Finite(n);}
@@ -58,7 +63,7 @@ public static class HairPoseSolver
                 float score=0;int count=0;
                 foreach(var c in chains)if(c?.Anchors is { Length: >0 and <=32 })foreach(var a in c.Anchors)
                     if(a is not null&&IsSpine(a.Bone)&&Finite(a.Offset)&&Get(frames,a.Bone,out var anchor)){
-                        Vector3 target=anchor.Position+Vector3.Transform(a.Offset,Quaternion.Normalize(anchor.Rotation));
+                        Vector3 target=anchor.Position+Vector3.Transform(a.Offset*anchor.Scale,Quaternion.Normalize(anchor.Rotation));
                         float depth=Vector3.Dot(target-Closest(target,lower.Position,upper.Position),back);
                         if(MathF.Abs(depth)>.025f){score+=Math.Clamp(depth,-.3f,.3f);count++;}
                     }
@@ -67,9 +72,9 @@ public static class HairPoseSolver
         }else if(hasFront&&Normalize(Reject(-front,up),out back)&&Normalize(Vector3.Cross(up,back),out lateral)){}
         else return false;
         var seg=new List<Segment>(3);
-        if(Get(frames,"j_sebo_a",out var waist)&&Vector3.Distance(waist.Position,lower.Position) is >.025f and <.8f)seg.Add(new(waist.Position,lower.Position,radius*.85f));
-        seg.Add(new(lower.Position,upper.Position,radius));
-        if(Get(frames,"j_kubi",out var neck)&&Vector3.Distance(neck.Position,upper.Position) is >.02f and <.45f)seg.Add(new(upper.Position,neck.Position,Math.Clamp(radius*.55f,.035f,.09f)));
+        if(Get(frames,"j_sebo_a",out var waist)&&Vector3.Distance(waist.Position,lower.Position) is >.025f and <.8f)seg.Add(new(waist.Position,lower.Position,radius*.85f*Math.Max(RadiusFactor(waist),RadiusFactor(lower))));
+        seg.Add(new(lower.Position,upper.Position,radius*Math.Max(RadiusFactor(lower),RadiusFactor(upper))));
+        if(Get(frames,"j_kubi",out var neck)&&Vector3.Distance(neck.Position,upper.Position) is >.02f and <.45f)seg.Add(new(upper.Position,neck.Position,Math.Clamp(radius*.55f,.035f,.09f)*Math.Max(RadiusFactor(upper),RadiusFactor(neck))));
         body=new(up,back,lateral,seg.ToArray());return true;
     }
 
@@ -92,7 +97,7 @@ public static class HairPoseSolver
         }
         return answer;
     }
-    private static Vector3 ClearancePush(Body body,Vector3 center,Quaternion rotation,Vector3[]? samples)
+    private static Vector3 ClearancePush(Body body,Vector3 center,Quaternion rotation,Vector3 scale,Vector3[]? samples)
     {
         Vector3 push=Push(body,center);float worst=push.LengthSquared();
         if(samples is null)return push;
@@ -101,7 +106,7 @@ public static class HairPoseSolver
         int count=Math.Min(samples.Length,64);Quaternion q=Quaternion.Normalize(rotation);
         for(int i=0;i<count;i++){
             Vector3 sample=samples[i];if(!Finite(sample)||sample.LengthSquared()>1f)continue;
-            Vector3 candidate=Push(body,center+Vector3.Transform(sample,q));float l=candidate.LengthSquared();
+            Vector3 candidate=Push(body,center+Vector3.Transform(sample*scale,q));float l=candidate.LengthSquared();
             if(l>worst){worst=l;push=candidate;}
         }
         return push;
@@ -137,12 +142,12 @@ public static class HairPoseSolver
             for(int i=0;i<n;i++){
                 var original=current[i];Vector3 desired=original.Position;
                 if(i>0&&settings.FollowAnchors&&c.Anchors[i] is { } a&&IsSpine(a.Bone)&&Finite(a.Offset)&&a.Offset.LengthSquared()<1f&&Get(frames,a.Bone,out var anchor)){
-                    Vector3 intended=anchor.Position+Vector3.Transform(a.Offset,Quaternion.Normalize(anchor.Rotation));
+                    Vector3 intended=anchor.Position+Vector3.Transform(a.Offset*anchor.Scale,Quaternion.Normalize(anchor.Rotation));
                     if(Finite(intended)&&Vector3.DistanceSquared(original.Position,intended)<2.25f)desired=Vector3.Lerp(desired,intended,settings.Strength);
                 }
                 var samples=envelopes is not null&&envelopes.TryGetValue(c.NamedBones[i],out var offset)?offset:null;
-                initialPenetration[i]=ClearancePush(body,original.Position,original.Rotation,samples);
-                desired+=ClearancePush(body,desired,original.Rotation,samples)*settings.Strength;
+                initialPenetration[i]=ClearancePush(body,original.Position,original.Rotation,original.Scale,samples);
+                desired+=ClearancePush(body,desired,original.Rotation,original.Scale,samples)*settings.Strength;
                 rawDelta[i]=desired-original.Position;
             }
             // Fixed roots in the animation can bury the neighboring hair geometry. Derive a
