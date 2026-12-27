@@ -17,10 +17,26 @@ public static class HairPoseSolver
     public sealed record Chain(string[] NamedBones, Anchor?[] Anchors);
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
-        bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f);
+        bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f);
+    public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true);
+    // Only the canonical hair parent and hair-named descendants may be propagated. No head/body ancestors.
+    public static int[] HairADescendants(string[] names,int[] parents,int root)
+    {
+        if(names.Length!=parents.Length||root<0||root>=names.Length||names[root]!="j_kami_a")return [];
+        var result=new List<int>{root};
+        for(int i=0;i<names.Length;i++){
+            if(i==root)continue;
+            int p=i,depth=0;
+            while(p>=0&&p!=root){if(p>=names.Length||++depth>names.Length)return [];p=parents[p];}
+            if(p!=root)continue;
+            if(!HairName(names[i]))return [];
+            result.Add(i);if(result.Count>64)return [];
+        }
+        return result.ToArray();
+    }
     public readonly record struct Correction(string Name, Vector3 Position, Quaternion Rotation);
     private readonly record struct Segment(Vector3 A, Vector3 B, float Radius);
-    private readonly record struct Body(Vector3 Up, Vector3 Back, Vector3 Lateral, Segment[] Segments);
+    private readonly record struct Body(Vector3 Up, Vector3 Back, Vector3 Lateral, Segment[] Segments, Segment[] UpperSegments, float UpperStart, float UpperRamp);
 
     private static bool Finite(float x)=>float.IsFinite(x);
     private static bool Finite(Vector3 v)=>Finite(v.X)&&Finite(v.Y)&&Finite(v.Z)&&v.LengthSquared()<10000f;
@@ -41,7 +57,7 @@ public static class HairPoseSolver
          s.StartsWith("hair_",StringComparison.OrdinalIgnoreCase)||s.StartsWith("xk_hair",StringComparison.OrdinalIgnoreCase));
     private static Vector3 Limit(Vector3 d,float max){float l=d.LengthSquared();if(!Finite(l)||max<=0)return Vector3.Zero;return l>max*max?d*(max/MathF.Sqrt(l)):d;}
 
-    private static bool TryBody(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,float radius,out Body body)
+    private static bool TryBody(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,float radius,out Body body,float extraUpper=0f)
     {
         body=default;
         if(!Get(frames,"j_sebo_b",out var lower)||!Get(frames,"j_sebo_c",out var upper)||!Normalize(upper.Position-lower.Position,out var up))return false;
@@ -73,9 +89,17 @@ public static class HairPoseSolver
         else return false;
         var seg=new List<Segment>(3);
         if(Get(frames,"j_sebo_a",out var waist)&&Vector3.Distance(waist.Position,lower.Position) is >.025f and <.8f)seg.Add(new(waist.Position,lower.Position,radius*.85f*Math.Max(RadiusFactor(waist),RadiusFactor(lower))));
-        seg.Add(new(lower.Position,upper.Position,radius*Math.Max(RadiusFactor(lower),RadiusFactor(upper))));
-        if(Get(frames,"j_kubi",out var neck)&&Vector3.Distance(neck.Position,upper.Position) is >.02f and <.45f)seg.Add(new(upper.Position,neck.Position,Math.Clamp(radius*.55f,.035f,.09f)*Math.Max(RadiusFactor(upper),RadiusFactor(neck))));
-        body=new(up,back,lateral,seg.ToArray());return true;
+        float upperRadius=radius*Math.Max(RadiusFactor(lower),RadiusFactor(upper));
+        seg.Add(new(lower.Position,upper.Position,upperRadius));
+        var upperOnly=new List<Segment>(2);
+        var upperStart=Vector3.Lerp(lower.Position,upper.Position,.55f);
+        if(extraUpper>0)upperOnly.Add(new(upperStart,upper.Position,upperRadius+extraUpper));
+        if(Get(frames,"j_kubi",out var neck)&&Vector3.Distance(neck.Position,upper.Position) is >.02f and <.45f){
+            float neckRadius=Math.Clamp(radius*.55f,.035f,.09f)*Math.Max(RadiusFactor(upper),RadiusFactor(neck));
+            seg.Add(new(upper.Position,neck.Position,neckRadius));
+            if(extraUpper>0)upperOnly.Add(new(upper.Position,neck.Position,neckRadius+extraUpper));
+        }
+        body=new(up,back,lateral,seg.ToArray(),upperOnly.ToArray(),Vector3.Dot(upperStart,up),Math.Clamp(Vector3.Distance(lower.Position,upper.Position)*.25f,.025f,.09f));return true;
     }
 
     // Correct only the vertebral/neck capsule neighborhood, including its rounded ends.
@@ -83,8 +107,18 @@ public static class HairPoseSolver
     // This stops the solver from pushing a rear chain around the shoulders into the front.
     private static Vector3 Push(Body body,Vector3 point)
     {
+        Vector3 normal=PushSegments(body,point,body.Segments);
+        if(body.UpperSegments.Length==0)return normal;
+        // Fade the added shoulder/neck shell in above the mid-spine, so lower hair may still hug the back.
+        float t=Math.Clamp((Vector3.Dot(point,body.Up)-body.UpperStart)/body.UpperRamp,0,1);
+        if(t<=0)return normal;
+        Vector3 extra=PushSegments(body,point,body.UpperSegments);
+        return extra.LengthSquared()>normal.LengthSquared()?Vector3.Lerp(normal,extra,t*t*(3-2*t)):normal;
+    }
+    private static Vector3 PushSegments(Body body,Vector3 point,Segment[] segments)
+    {
         float worst=0;Vector3 answer=default;
-        foreach(var s in body.Segments){
+        foreach(var s in segments){
             if(!Normalize(s.B-s.A,out var axis)||!Normalize(Reject(body.Back,axis),out var posterior))continue;
             if(Vector3.Dot(posterior,body.Back)<.5f)continue;
             Vector3 radial=point-Closest(point,s.A,s.B);
@@ -177,18 +211,55 @@ public static class HairPoseSolver
         return CorrectRotation(q,from,to,angle,settings.BackHug&&i>0?body.Lateral:Vector3.Zero);
     }
 
+    // Search ascending displacements against the same posed-body capsules. The first clear
+    // candidate wins; if the cap cannot clear it, prefer the least-overlapping candidate.
+    // This is a conservative envelope approximation, not a triangle intersection test.
+    public static Vector3? HairALift(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
+        Settings collision,HairALiftSettings lift,IReadOnlyDictionary<string,Vector3[]>? envelopes)
+    {
+        if(!Finite(lift.Amount)||lift.Amount is <0 or >.45f)return null;
+        if(!lift.Auto&&!lift.BodyRelative)return Vector3.UnitY*lift.Amount;
+        if(!TryBody(frames,chains,collision.Clearance,out var body,collision.ExtraUpperClearance))return null;
+        Vector3 direction=lift.BodyRelative?body.Back:Vector3.UnitY;
+        if(!lift.Auto)return direction*lift.Amount;
+        if(envelopes is null)return null;
+        var points=new List<Vector3>();
+        foreach(var (name,offsets) in envelopes){
+            if(!Get(frames,name,out var pose))continue;
+            for(int i=0;i<Math.Min(offsets.Length,64)&&points.Count<384;i++){
+                var p=offsets[i];if(Finite(p)&&p.LengthSquared()<=1f)points.Add(pose.Position+Vector3.Transform(p*pose.Scale,Quaternion.Normalize(pose.Rotation)));
+            }
+        }
+        if(points.Count<3)return null;
+        float Score(float amount){float worst=0;foreach(var p in points)worst=Math.Max(worst,Push(body,p+direction*amount).Length());return worst;}
+        float best=0,bestScore=Score(0);if(bestScore<.003f)return Vector3.Zero;
+        if(Vector3.Dot(direction,body.Back)<.15f)return Vector3.Zero;
+        int steps=Math.Clamp((int)MathF.Ceiling(lift.Amount/.0125f),1,36);
+        for(int i=1;i<=steps;i++){
+            float amount=lift.Amount*i/steps,score=Score(amount);
+            if(score<.003f)return direction*amount;
+            if(score<bestScore-.0005f){best=amount;bestScore=score;}
+        }
+        return direction*best;
+    }
+
     public static Correction[] Solve(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
         Settings settings,IReadOnlyDictionary<string,Vector3[]>? envelopes=null)
     {
         if(frames is null||chains is null||settings is null||frames.Count>8192||chains.Count>16||
             !Finite(settings.Strength)||settings.Strength is <0 or >1||!Finite(settings.Clearance)||settings.Clearance is <.035f or >.25f||
-            !Finite(settings.MaxRootTranslation)||settings.MaxRootTranslation is <0 or >.12f||
+            !Finite(settings.MaxRootTranslation)||settings.MaxRootTranslation is <0 or >.25f||
             !Finite(settings.MaxChildTranslation)||settings.MaxChildTranslation<0||settings.MaxChildTranslation>(settings.BackHug?.40f:.25f)||
+            !Finite(settings.ExtraUpperClearance)||settings.ExtraUpperClearance is <0 or >.20f||
             !Finite(settings.DrapeClearance)||settings.DrapeClearance is <.035f or >.20f||!Finite(settings.DrapeStrength)||settings.DrapeStrength is <0 or >1||
             !Finite(settings.MaxRotationDegrees)||settings.MaxRotationDegrees<0||settings.MaxRotationDegrees>(settings.BackHug?100f:60f)||settings.Strength==0||
-            !TryBody(frames,chains,settings.Clearance,out var body))return [];
+            !TryBody(frames,chains,settings.Clearance,out var body,settings.ExtraUpperClearance))return [];
         Body drapeBody=body;
-        if(settings.BackHug&&!TryBody(frames,chains,settings.DrapeClearance,out drapeBody))return [];
+        if(settings.BackHug){
+            if(!TryBody(frames,chains,settings.DrapeClearance,out drapeBody))return [];
+            // Lower drape uses its own radius but still respects the dedicated shoulder/neck shell.
+            drapeBody=drapeBody with{UpperSegments=body.UpperSegments,UpperStart=body.UpperStart,UpperRamp=body.UpperRamp};
+        }
         var results=new List<Correction>();var used=new HashSet<string>(StringComparer.Ordinal);
         foreach(var c in chains){
             if(c is null||c.NamedBones is null||c.Anchors is null||c.NamedBones.Length is <2 or >32||c.Anchors.Length!=c.NamedBones.Length)continue;
