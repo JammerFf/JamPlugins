@@ -36,6 +36,25 @@ class HairTests
  var weird=Hair();weird.Simulators[0].Chains[0].Nodes[1].CollisionFlags=0x40;Reject(()=>HairCollision.Apply(weird.ToBytes(),body,bones,.115f,.008f),"Do not reinterpret pre-existing unassigned flags");
  Check(HairCollision.IsHairPhysics("chara/human/c0801/skeleton/hair/h0114/phy_c0801h0114.phyb")&&!HairCollision.IsHairPhysics("chara/human/c0801/skeleton/base/b0001/phy_c0801b0001.phyb")&&!HairCollision.IsHairPhysics("chara/human/c0801/skeleton/hair/h0114/phy_c0201h0114.phyb"),"Exact hair physics path validation");
  Check(HairCollision.IsHairModel("chara/human/c0801/obj/hair/h0114/model/c0801h0114_hir.mdl")&&!HairCollision.IsHairModel("chara/human/c0801/obj/face/f0001/model/c0801f0001_fac.mdl"),"Exact hair model path validation");
+ // Optional spine-following retains the original attachment geometry; only the weak positive
+ // body springs on a verified back group are strengthened. A pinned node and front group stay unchanged.
+ var grounded=Hair();var back=grounded.Simulators[0];back.Group=4;
+ back.Attracts=[new(){Bone=N("j_sebo_c"),Chain=0,Node=1,Stiffness=.01f,Offset=new(.05f,-.28f,0)},new(){Bone=N("j_sebo_b"),Chain=0,Node=2,Stiffness=.005f,Offset=new(0,-.34f,0)},new(){Bone=N("j_sebo_a"),Chain=0,Node=3,Stiffness=.005f,Offset=new(-.01f,-.38f,0)},new(){Bone=N("j_kao"),Chain=0,Node=3,Stiffness=.02f,Offset=new(.01f,0,0)}];
+ var front=back.Clone();front.Group=3;grounded.Simulators.Add(front);
+ var beforeFollow=grounded.ToBytes();Check(HairCollision.Inspect(beforeFollow,bones).BackAnchors==2,"Only free, positive existing spine springs belong to back follow");
+ var improved=HairCollision.Apply(beforeFollow,body,bones,.115f,.008f,true,6,true);var afterFollow=PhybFile.Parse(improved.Bytes);
+ Check(improved.StrengthenedBackAnchors==2&&improved.LowerBackAdded&&improved.AddedShapes==6,"Back follow strengthens two safe springs and adds verified lower torso coverage");
+ Check(Math.Abs(afterFollow.Simulators[0].Attracts[0].Stiffness-.06f)<.00001f&&Math.Abs(afterFollow.Simulators[0].Attracts[2].Stiffness-.03f)<.00001f,"Sixfold spring strength: weak values rise smoothly");
+ Check(back.Attracts.Select(a=>a.Offset).SequenceEqual(afterFollow.Simulators[0].Attracts.Select(a=>a.Offset)),"All original spring attachment offsets preserved");
+ Check(afterFollow.Simulators[0].Attracts[1].Stiffness==.005f&&afterFollow.Simulators[0].Attracts[3].Stiffness==.02f&&afterFollow.Simulators[2].Attracts.Select(a=>a.Stiffness).SequenceEqual(front.Attracts.Select(a=>a.Stiffness)),"Pinned, head and front springs untouched");
+ Check(afterFollow.Simulators[0].Chains[0].Collisions.Any(a=>a.Name.Text=="xk_lower_torso")&&!afterFollow.Simulators[2].Chains[0].Collisions.Any(a=>a.Name.Text=="xk_lower_torso"),"Lower back collider assigned only to supported back chains");
+ var withoutLower=HairCollision.Apply(beforeFollow,body,bones,.115f,.008f,true,6,false);Check(!withoutLower.LowerBackAdded&&withoutLower.StrengthenedBackAnchors==2,"Lower back collision can be disabled independently");
+ var withoutFollow=HairCollision.Apply(beforeFollow,body,bones,.115f,.008f);Check(!withoutFollow.LowerBackAdded&&withoutFollow.StrengthenedBackAnchors==0&&PhybFile.Parse(withoutFollow.Bytes).Simulators[0].Attracts[0].Stiffness==.01f,"Original collision-only mode remains unchanged");
+ var strongest=PhybFile.Parse(HairCollision.Apply(beforeFollow,body,bones,.115f,.008f,true,20,false).Bytes);Check(Math.Abs(strongest.Simulators[0].Attracts[0].Stiffness-.12f)<.00001f,"Limit newly strengthened force");
+ back.Attracts[0].Stiffness=.3f;var custom=PhybFile.Parse(HairCollision.Apply(grounded.ToBytes(),body,bones,.115f,.008f,true,20,false).Bytes);Check(custom.Simulators[0].Attracts[0].Stiffness==.3f,"Never reduce a stronger custom spring");
+ Reject(()=>HairCollision.Apply(raw,body,bones,.115f,.008f,true,6,true),"Reject follow on unsupported side-only rig");
+ Reject(()=>HairCollision.Apply(beforeFollow,body,bones,.115f,.008f,true,float.NaN,true),"Reject invalid spring multipliers");
+ Check(PhybFile.Parse(improved.Bytes).ToBytes().SequenceEqual(improved.Bytes)&&grounded.Extension!.Payload.SequenceEqual(afterFollow.Extension!.Payload),"Follow output round-trips and preserves extension");
  var dir=Path.Combine(Path.GetTempPath(),"XIVKitHairTests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);try{
   var file=Path.Combine(dir,"Local.pmp");string key="chara/human/c0801/skeleton/hair/h0114/phy_c0801h0114.phyb";HairCollision.Export(key,res.Bytes,file);using var zip=ZipFile.OpenRead(file);
   Check(zip.Entries.Count==3,"PMP contains only manifest, redirect and physics file");using var doc=JsonDocument.Parse(zip.GetEntry("default_mod.json")!.Open());Check(doc.RootElement.GetProperty("Files").GetProperty(key).GetString()=="physics/hair.phyb","PMP maps exact hair resource");using var entry=zip.GetEntry("physics/hair.phyb")!.Open();using var ms=new MemoryStream();entry.CopyTo(ms);Check(res.Bytes.SequenceEqual(ms.ToArray()),"PMP byte-identical to preview");

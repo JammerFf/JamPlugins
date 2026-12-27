@@ -28,8 +28,8 @@ internal sealed class HairWindow : IDisposable
     readonly FileDialogManager dialogs=new();
     readonly CancellationTokenSource lifetime=new();
     readonly string workspace;
-    bool open,busy,disposed,allowShared,continuous=true;
-    float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding;
+    bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
+    float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
     string status="Scan your current hairstyle.";
     record Snapshot(ushort Player,ulong ObjectId,Guid Collection,string Hair,string Body,string Model,string HairSource,string BodySource,string ModelSource);
     record Scan(Snapshot Snapshot,HairCollision.Summary Summary,string HairHash,string BodyHash,string ModelHash,string ReferenceHash,bool StockBody);
@@ -129,12 +129,12 @@ internal sealed class HairWindow : IDisposable
     }
     void Preview()
     {
-        if(scanned is not { } old||old.Summary.MovingNodes==0)return;float r=radius,p=padding;bool smooth=continuous;status="Building temporary hair collision preview...";
+        if(scanned is not { } old||old.Summary.MovingNodes==0)return;float r=radius,p=padding,hold=followBack&&old.Summary.BackAnchors>0?backHold:0;bool smooth=continuous,lower=lowerBack;status="Building temporary hair collision preview...";
         Run(async()=>{
             await framework.RunOnFrameworkThread(Clear);var s=await framework.RunOnFrameworkThread(()=>Capture(true));if(s!=old.Snapshot)throw new InvalidOperationException("Hair, body or collection changed. Scan again.");
             var (h,b,m)=await ReadAll(s);if(Hash(h)!=old.HairHash||Hash(b)!=old.BodyHash||Hash(m)!=old.ModelHash)throw new InvalidOperationException("Hair or body assets changed. Scan again.");
             var (reference,stock)=await BodyReference(s,b);if(stock!=old.StockBody||Hash(reference)!=old.ReferenceHash)throw new InvalidOperationException("Body collision reference changed. Scan again.");
-            var result=HairCollision.Apply(h,reference,HairCollision.ModelBones(m),r,p,smooth);
+            var result=HairCollision.Apply(h,reference,HairCollision.ModelBones(m),r,p,smooth,hold,lower);
             Directory.CreateDirectory(workspace);string file=Path.Combine(workspace,Guid.NewGuid().ToString("N")+".phyb");bool retained=false;
             try{
                 await File.WriteAllBytesAsync(file,result.Bytes,lifetime.Token);Alive();
@@ -143,7 +143,7 @@ internal sealed class HairWindow : IDisposable
                     int ec=add.InvokeFunc(Tag,s.Collection,new Dictionary<string,string>{{s.Hair,file}},string.Empty,Priority);
                     if(ec!=0)throw new InvalidOperationException("Penumbra declined the hair preview: "+ec);
                     active=s.Collection;previewSnapshot=s;previewFile=file;previewBytes=result.Bytes;retained=true;lastCheck=Environment.TickCount64;
-                    try{if(!string.Equals(resolve.InvokeFunc(s.Hair),file,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Penumbra did not resolve the temporary physics file. Clear competing previews and retry.");redraw.InvokeAction(s.Player,0);status=$"Preview registered: {result.AddedShapes} torso/shoulder collision shapes, {result.MovingNodes} moving nodes. Look up and compare while moving.";}
+                    try{if(!string.Equals(resolve.InvokeFunc(s.Hair),file,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Penumbra did not resolve the temporary physics file. Clear competing previews and retry.");redraw.InvokeAction(s.Player,0);status=$"Preview registered: {result.AddedShapes} torso/shoulder collision shapes, {result.MovingNodes} moving nodes. "+(hold>0?$"Strengthened {result.StrengthenedBackAnchors} back spring(s). ":"")+"Look up, turn and compare while moving.";}
                     catch{Clear();throw;}
                 });
             }finally{if(!retained)Retire(file);}
@@ -188,6 +188,9 @@ internal sealed class HairWindow : IDisposable
                 ImGui.TextWrapped($"Detected {scan.Summary.Chains} rigged chain(s), {scan.Summary.MovingNodes} movable nodes.");
                 if(scan.StockBody)ImGui.TextWrapped("Using the stock body collision template because your active body physics lacks compatible anchors. Adjust clearance as needed.");
                 ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
+                ImGui.BeginDisabled(scan.Summary.BackAnchors==0);ImGui.Checkbox("Follow back (strengthen spine springs)",ref followBack);ImGui.EndDisabled();
+                if(scan.Summary.BackAnchors>0)ImGui.TextDisabled($"{scan.Summary.BackAnchors} existing back springs detected.");
+                else ImGui.TextWrapped("No compatible back springs on this rig. Collision-only is available.");
                 ImGui.BeginDisabled(scan.Summary.MovingNodes==0);if(ImGui.Button("Preview on character"))Preview();ImGui.EndDisabled();
                 ImGui.SameLine();ImGui.BeginDisabled(active is null);if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed hair preview",".pmp","Hair Collision Fix",".pmp",(ok,p)=>{if(ok)Save(p);});ImGui.EndDisabled();
                 if(ImGui.CollapsingHeader("Advanced options")){
@@ -195,7 +198,11 @@ internal sealed class HairWindow : IDisposable
                     ImGui.SliderFloat("Torso radius (m)",ref radius,.06f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
                     ImGui.SliderFloat("Extra clearance (m)",ref padding,0,.04f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
                     ImGui.Checkbox("Continuous collision",ref continuous);
-                    if(ImGui.Button("Reset recommended settings")){radius=HairCollision.DefaultRadius;padding=HairCollision.DefaultPadding;continuous=true;}
+                    ImGui.BeginDisabled(!followBack||scan.Summary.BackAnchors==0);
+                    ImGui.SliderFloat("Back hold multiplier",ref backHold,1f,20f,"%.1fx",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.Checkbox("Extend collision to lower back",ref lowerBack);
+                    ImGui.EndDisabled();
+                    if(ImGui.Button("Reset recommended settings")){radius=HairCollision.DefaultRadius;padding=HairCollision.DefaultPadding;continuous=true;followBack=false;backHold=6f;lowerBack=true;}
                     ImGui.TextWrapped("Torso is an approximate capsule. Shoulder and neck shapes use the active body physics where compatible. Too much clearance can make hair float; try a smaller radius.");
                 }
             }

@@ -11,3 +11,5 @@ If a modified body PHyb lacks the expected anchors, the stock collision referenc
 ## Attribution
 
 PhybFile.cs is adapted from GPL-3.0-or-later XIV Instant Edit, revision c160d233d81161f842aa01862fe9fec624d34e62. See THIRD-PARTY-NOTICES.md. No user or game model, physics data, character name or mod asset is distributed in the plugin.
+
+Follow back (optional, off by default) strengthens existing positive spine-relative attraction springs of verified back-hair groups, preserving original attachment offsets and respecting already-stronger custom springs. Multiplier 1-20x, default 6x, new stiffness capped at 0.12. Optional lower torso capsule is added only when an original back spring confirms a lower-spine anchor. Rigs that do not already have these springs can still use collision-only; this is not a custom rig generator. If hair floats, lower the radius or turn off lower-back collision before increasing spring strength.
