@@ -66,9 +66,9 @@ internal sealed partial class HairWindow : IDisposable
     long lastCheck;
     internal bool Busy=>busy;
 
-    public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
+    public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop,ICommandManager commands)
     {
-        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);hybridSync=new(pi,framework,recipeTag:HairSyncTransport.HybridTag);boneSync=new(pi,framework);hybridReceiver=new(pi,framework,FilterIncomingHair,OnIncomingHairApplied);patchInstaller=new(pi,framework);
+        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);hybridSync=new(pi,framework,recipeTag:HairSyncTransport.HybridTag);boneSync=new(pi,framework);hybridReceiver=new(pi,framework,FilterIncomingHair,OnIncomingHairApplied);patchInstaller=new(pi,framework,processCommand:commands.ProcessCommand,hasCommand:commands.Commands.ContainsKey);
         preferencePath=Path.Combine(pi.GetPluginConfigDirectory(),"hair-preferences.json");
         HairPreferences? preferences=null;
         try{preferences=HairPreferences.Read(preferencePath);}catch(Exception e){log.Warning("Could not read hair preferences ({Type}); using defaults.",e.GetType().Name);}

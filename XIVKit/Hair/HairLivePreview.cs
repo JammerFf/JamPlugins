@@ -509,7 +509,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 }
                 if(usePostPhysics){
                     if(postError is not null){StopCore(postError,true);return;}
-                    if(now-lastPost>4000){StopCore(callbacks==0?"No post-physics callback arrived. No post-physics edit is active.":$"No safe framework-thread post-physics callback arrived ({callbacks} callbacks, {skipped} skipped). No edit is active.",true);}
+                    if(now-lastPost>4000){StopCore(callbacks==0?"No post-physics callback arrived. No post-physics edit is active.":"No safe framework-thread post-physics callback arrived. No edit is active.",true);}
                     return; // Resource/identity checks stay in the regular framework callback; never write here in post mode.
                 }
                 Reacquire(out var body,out var hair,out var bodyModel,out var hairModel,true);verified=true;
@@ -616,7 +616,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         correctedBones=owned.Count;
         float displacement=owned.Count==0?0:owned.Values.Max(x=>Vector3.Distance(Position(x.Original),Position(x.Written)))*100f;
         float turn=owned.Count==0?0:owned.Values.Max(x=>2*MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(Quaternion.Normalize(Rotation(x.Original)),Quaternion.Normalize(Rotation(x.Written)))),0,1))*180f/MathF.PI);
-        var stage=usePostPhysics?$"Post-physics ({callbacks-skipped} safe callbacks)":"Framework";
+        var stage=usePostPhysics?"Post-physics":"Framework";
         status=correctedBones==0?$"{stage}: no safe correction proposed.":$"{stage}: {correctedBones} named bones, max move {displacement:F1} cm / {turn:F1} deg. Rendering not verified.";
     }
 
@@ -700,7 +700,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         WriteParentPosition(body,hairAIndex,current,desired);
         foreach(var w in writes){if(!Near(w.Original,w.Desired))hairARootOwned[w.Index]=new(w.Original,w.Desired);else hairARootOwned.Remove(w.Index);WriteParentPosition(hair,w.Index,w.Current,w.Desired);}
         int parentCount=hairAOwned is null?0:1;
-        string stage=usePostPhysics?$"Post-physics ({callbacks-skipped} safe callbacks)":"Framework";
+        string stage=usePostPhysics?"Post-physics":"Framework";
         if(mode.Combine){
             // Propagated parent changes translate already-owned custom-chain transforms by the same delta.
             foreach(var name in owned.Keys.ToArray())if(hairIndices.TryGetValue(name,out var ix)&&liftedHairIndices.Contains(ix)){var o=owned[name];owned[name]=new(WithOffset(o.Original,delta),WithOffset(o.Written,delta));}

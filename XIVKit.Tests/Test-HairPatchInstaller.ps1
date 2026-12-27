@@ -13,6 +13,7 @@ try{$r=$c.Emit($stream);$r.Diagnostics|Where-Object Severity -in 'Warning','Erro
 [IO.File]::WriteAllText((Join-Path $out 'HairPatchInstallerTests.runtimeconfig.json'),'{"runtimeOptions":{"tfm":"net10.0","framework":{"name":"Microsoft.NETCore.App","version":"10.0.0"}}}')
 $original=Join-Path $env:APPDATA 'XIVLauncher\installedPlugins\SimpleHeels\0.11.1.14\LivePose.dll'
 $backup=Join-Path $env:LOCALAPPDATA 'XIVKit LivePose Test\Original 0.11.1.14\LivePose.dll'
+if(!(Test-Path $backup)){$backup=Join-Path $HOME 'AppData\Local\XIVKit LivePose Test\Original 0.11.1.14\LivePose.dll'}
 $originalHash='437DC0D8D3F2F524A12345B616F87DBB8D87E8F7858D3CD131C93C6C7AE32293'
 if(!(Test-Path $original) -or (Get-FileHash $original).Hash -ne $originalHash){$original=$backup}
 if(!(Test-Path $original) -or (Get-FileHash $original).Hash -ne $originalHash){throw 'Exact upstream original fixture unavailable; no installed files modified.'}

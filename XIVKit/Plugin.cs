@@ -71,7 +71,7 @@ public sealed class Plugin : IDalamudPlugin
         createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
         createOverlayWindow = () => new OverlayWindow(pluginInterface, framework, objects, data, textures, log);
         createSeamWindow = () => new SeamWindow(pluginInterface, framework, objects, data, log);
-        createHairWindow = () => new HairWindow(pluginInterface, framework, objects, client, data, log, scanner, interop);
+        createHairWindow = () => new HairWindow(pluginInterface, framework, objects, client, data, log, scanner, interop, commands);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;

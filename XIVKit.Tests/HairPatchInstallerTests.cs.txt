@@ -6,7 +6,7 @@ using Dalamud.Bindings.ImGui;
 namespace Dalamud.Bindings.ImGui {
  internal static class ImGui {
   internal static string? Click; static bool disabled;
-  public static bool CollapsingHeader(string s)=>true;
+  public static bool CollapsingHeader(string s)=>true;public static bool TreeNode(string s)=>true;public static void TreePop(){}
   public static void TextWrapped(string s){}
   public static void SameLine(){}
   public static void BeginDisabled(bool value)=>disabled=value;
@@ -19,7 +19,7 @@ namespace Dalamud.Plugin.Services { internal class IFramework{public bool IsInFr
 namespace Dalamud.Plugin {
  internal enum PluginListInvalidationKind{Loaded,Unloaded,Update,AutoUpdate}
  internal class Manifest{public string RepoUrl="https://github.com/Caraxi/SimpleHeels";public Guid WorkingPluginId=Guid.NewGuid();public bool ScheduledForDeletion;}
- internal class IExposedPlugin{public string InternalName="SimpleHeels";public Version Version=new("0.11.1.14");public bool IsLoaded=true,IsDev,IsTesting,IsBanned,IsOutdated;public Manifest Manifest=new();}
+ internal class IExposedPlugin{public string InternalName="SimpleHeels",Name="Simple Heels";public Version Version=new("0.11.1.14");public bool IsLoaded=true,IsDev,IsTesting,IsBanned,IsOutdated;public Manifest Manifest=new();}
  internal class AffectedPlugin{public string InternalName="SimpleHeels";public Guid WorkingPluginId;}
  internal class IActivePluginsChangedEventArgs {public PluginListInvalidationKind Kind;public AffectedPlugin[] AffectedPlugins=[];}
  internal class IDalamudPluginInterface {
@@ -56,6 +56,23 @@ internal static class HairPatchInstallerTests {
   int count=0;threw=false;try{HairPatchFile.Apply(roaming,local,false,()=>++count==1,payload);}catch(InvalidOperationException){threw=true;}Check(threw&&Hash()==HairPatchFile.OriginalHash,"Atomic write rechecks unload permission after staging");
   File.WriteAllText(target,"wrong binary");threw=false;try{HairPatchFile.Apply(roaming,local,false,()=>true,payload);}catch(InvalidOperationException){threw=true;}Check(threw&&File.ReadAllText(target)=="wrong binary","Unrecognized target version remains untouched");
   using var gzip=payload();Check(HairPatchFile.ReadPayload(gzip).Length==HairPatchFile.PatchSize,"Bundled payload bounded and SHA256-verified");
+  // Actual installer uses only the command callback; simulate Dalamud's asynchronous events.
+  File.Copy(args[1],target,true);var commandCalls=new List<string>();var autoPi=new IDalamudPluginInterface();
+  using var autoInstaller=new HairPatchInstaller(autoPi,fw,()=>now,roaming,local,payload,cmd=>{commandCalls.Add(cmd);return true;},_=>true);
+  Click(autoInstaller,"Install filter automatically");Check(autoInstaller.PauseHair&&commandCalls.Count==0,"Automatic install first pauses hair, never unloads during draw");
+  autoInstaller.Tick();Check(commandCalls.Count==0,"No command before confirmed local hair pause");autoInstaller.MarkHairPaused();autoInstaller.Tick();
+  Check(commandCalls.SequenceEqual(new[]{"/xldisableplugintemp SimpleHeels"})&&Hash()==HairPatchFile.OriginalHash,"Only temporary exact-plugin disable requested; no write yet");
+  for(int j=0;j<3;j++)autoInstaller.Tick();Check(commandCalls.Count==1,"No duplicate unload commands while waiting");
+  autoPi.Plugin.IsLoaded=false;autoPi.Api=false;now+=2000;autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Automatic path also requires completed unload event");
+  autoPi.Event(PluginListInvalidationKind.Unloaded);now+=1200;autoInstaller.Tick();Check(Hash()==HairPatchFile.PatchHash&&commandCalls.Count==1,"Verified unload allows automatic exact patch install");
+  autoInstaller.Tick();Check(commandCalls.SequenceEqual(new[]{"/xldisableplugintemp SimpleHeels","/xlenableplugintemp SimpleHeels"}),"Automatic install requests temporary re-enable only after verified replacement");
+  autoPi.Plugin.IsLoaded=true;autoPi.Api=true;autoPi.Event(PluginListInvalidationKind.Loaded);autoInstaller.Tick();now+=2001;autoInstaller.Tick();Check(!autoInstaller.PauseHair,"One-click cycle resumes hair after Heels is ready");
+  Click(autoInstaller,"Install filter automatically");autoInstaller.Tick();Check(!autoInstaller.PauseHair&&commandCalls.Count==2,"Already patched is a no-op, not an unnecessary reload");
+  Click(autoInstaller,"Restore original automatically");autoInstaller.MarkHairPaused();autoInstaller.Tick();autoPi.Plugin.IsLoaded=false;autoPi.Api=false;autoPi.Event(PluginListInvalidationKind.Unloaded);now+=1200;autoInstaller.Tick();autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash&&commandCalls.Count==4&&commandCalls[^1]=="/xlenableplugintemp SimpleHeels","Automatic restore uses the same verified cycle");
+  autoPi.Plugin.IsLoaded=true;autoPi.Api=true;autoPi.Event(PluginListInvalidationKind.Loaded);autoInstaller.Tick();now+=2001;autoInstaller.Tick();
+  Click(autoInstaller,"Install filter automatically");autoInstaller.MarkHairPaused();autoInstaller.Tick();now+=21000;autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash&&commandCalls.Count==5,"Refused/timed-out unload leaves DLL untouched and falls back to manual mode");
+  autoPi.Plugin.IsLoaded=false;autoPi.Api=false;autoPi.Event(PluginListInvalidationKind.Unloaded);now+=1200;autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Late unload after automatic timeout cannot silently install");
+  Click(autoInstaller,"Cancel");autoInstaller.Tick();Check(Hash()==HairPatchFile.OriginalHash&&commandCalls.Count==6&&commandCalls[^1]=="/xlenableplugintemp SimpleHeels","Cancelling temporary cycle requests original plugin re-enable without patching");
   Console.WriteLine($"Hair patch installer: {checks} offline checks passed.");return 0;
  }
 }
