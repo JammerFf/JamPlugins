@@ -43,6 +43,19 @@ class HairBoneBroadcastTests
         Check(HairBoneBroadcastCodec.TryDecompress(compressed,out var decoded)&&HairBoneBroadcastCodec.Equivalent(composed,decoded),"Base64 gzip round-trip matches LivePose schema");
         Check(!HairBoneBroadcastCodec.TryDecompress(new string('a',HairBoneBroadcastCodec.MaxTag+1),out _)&&!HairBoneBroadcastCodec.TryDecompress("not a tag!",out _),"Reject oversized and malformed compressed data");
 
+        Check(HairBoneBroadcastCodec.TryMarkHybrid(original,composed!,Frame(),out var marked)&&marked is not null,"Hybrid payload adds explicit overlay ownership metadata");
+        Check(HairBoneBroadcastCodec.TryFilterHybrid(marked!,out var clean)&&HairBoneBroadcastCodec.Equivalent(original,clean),"Hybrid filter restores exact original, including manual hair and foot IK");
+        Check(HairBoneBroadcastCodec.TryFilterHybrid(original,out var ordinary)&&ordinary==original,"Unmarked authoritative manual pose untouched");
+        Check(HairBoneBroadcastCodec.TryFilterHybrid("",out var neutral)&&neutral=="","Absent pose handled as neutral");
+        var tampered=Parse(marked!);Active(tampered)[0]!["Stacks"]![0]!["Transform"]!["Position"]!["Y"]=.15f;
+        Check(!HairBoneBroadcastCodec.TryFilterHybrid(tampered.ToJsonString(),out _),"Nonhair changes cannot be stripped with mismatched metadata");
+        var badBase=Parse(marked!);badBase["XIVKitHairOverlay_v1"]!["base"]!["Frozen"]=true;
+        Check(!HairBoneBroadcastCodec.TryFilterHybrid(badBase.ToJsonString(),out _),"Mismatched manual baseline rejected");
+        var badEdit=Parse(marked!);badEdit["XIVKitHairOverlay_v1"]!["edits"]![0]!["name"]="j_asi_l";
+        Check(!HairBoneBroadcastCodec.TryFilterHybrid(badEdit.ToJsonString(),out _),"Nonhair edit marker rejected");
+        var altered=Parse(marked!);altered["XIVKitHairOverlay_v1"]!["timeline"]=999;
+        Check(!HairBoneBroadcastCodec.TryFilterHybrid(altered.ToJsonString(),out _),"Incorrect timeline marker rejected");
+        Check(HairBoneBroadcastCodec.TryCompress(marked!,out _),"Marked payload stays within safe gzip bounds");
         long now=0;string baseJson=original;string? liveTag=Tag(original);int sets=0,removes=0;
         var publisher=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;sets++;},()=>{liveTag=null;removes++;},()=>now);
         publisher.Tick(Frame());
@@ -88,6 +101,13 @@ class HairBoneBroadcastTests
         now+=500;idlePublisher.Tick(Frame(.227f,55) with{Timeline=44},.05f);Check(sets==before+5,"Timeline changes bypass idle suppression");
         Check(idlePublisher.Clear(),"Idle suppression never blocks explicit cleanup");
         now+=1000;before=sets;idlePublisher.Tick(Frame(.005f,1),.02f);Check(sets==before&&!idlePublisher.OwnsTag,"Tiny movements from neutral do not start a broadcast");
+        now=60000;baseJson=Base();liveTag=Tag(baseJson);before=sets;
+        var hybridPublisher=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;sets++;},()=>{liveTag=null;removes++;},()=>now);
+        hybridPublisher.Tick(Frame(),.01f,true);Check(sets==before+1&&hybridPublisher.OwnsTag,"Hybrid publisher uses the existing bounded outgoing channel");
+        using(var input=new System.IO.MemoryStream(Convert.FromBase64String(liveTag!)))using(var gzip=new System.IO.Compression.GZipStream(input,System.IO.Compression.CompressionMode.Decompress))using(var reader=new System.IO.StreamReader(gzip)){
+            Check(HairBoneBroadcastCodec.TryFilterHybrid(reader.ReadToEnd(),out var recovered)&&HairBoneBroadcastCodec.Equivalent(baseJson,recovered),"Receiver reconstructs authoritative state from actual broadcast payload");}
+        now+=1000;hybridPublisher.Tick(Frame(),.01f,true);Check(sets==before+1,"Hybrid metadata does not resend unchanged snapshots");
+        Check(hybridPublisher.Clear()&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var cleanBase)&&HairBoneBroadcastCodec.Equivalent(baseJson,cleanBase),"Hybrid stop restores original ordinary manual pose tag");
         Console.WriteLine($"Hair bone broadcast: {checks} offline checks passed.");
     }
 }

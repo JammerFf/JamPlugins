@@ -25,7 +25,7 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
     }
     public string Status{get;private set;}="Waiting for verified LivePose data.";
     public bool OwnsTag=>owned is not null;
-    public void Tick(HairBoneSyncFrame? frame,float idleDeadband=0f)
+    public void Tick(HairBoneSyncFrame? frame,float idleDeadband=0f,bool hybrid=false)
     {
         if(frame is null){Clear();return;}
         try{
@@ -68,7 +68,9 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
                 }
             }
             if(sameBase&&now<nextIdleWrite&&!Significant(lastFrame,frame))return;
-            if(!HairBoneBroadcastCodec.TryCompress(composed,out var outgoing)||outgoing is null||
+            string outgoingJson=composed;
+            if(hybrid){if(!HairBoneBroadcastCodec.TryMarkHybrid(baseJson!,composed,frame,out var marked)||marked is null){Clear();Status="Hair overlay metadata exceeds safe bounds.";return;}outgoingJson=marked;}
+            if(!HairBoneBroadcastCodec.TryCompress(outgoingJson,out var outgoing)||outgoing is null||
                 !HairBoneBroadcastCodec.TryCompress(baseJson!,out var fallback)){
                 Clear();Status="LivePose data exceeds the safe broadcast bounds.";return;
             }

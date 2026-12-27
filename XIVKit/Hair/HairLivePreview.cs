@@ -27,6 +27,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
     readonly bool remote;
     IDisposable? physicsRegistration;
     Func<nint,bool>? remoteActorAllowed;
+    Func<bool>? remoteFrameAllowed;
     private bool usePostPhysics;
     private long callbacks,skipped,lastPost;
     private string? postError;
@@ -133,7 +134,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
     /// Remote sessions additionally require a fast, host-validated managed-address predicate and
     /// only support automatic, body-relative Hair A plus red-only rotation. Never pass an address from a tag.</summary>
     public void Start(ushort playerIndex,ulong objectId,HairPoseSolver.Chain[] chains,
-        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null,bool postPhysics=false,HairPoseSolver.HairALiftSettings? parentLift=null,string[]? modelBones=null,Func<nint,bool>? remoteActorAllowed=null)
+        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null,bool postPhysics=false,HairPoseSolver.HairALiftSettings? parentLift=null,string[]? modelBones=null,Func<nint,bool>? remoteActorAllowed=null,Func<bool>? remoteFrameAllowed=null)
     {
         if(!framework.IsInFrameworkUpdateThread)throw new InvalidOperationException("Start live preview on the framework thread.");
         lock(gate)
@@ -150,7 +151,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 chains.Any(c=>c.NamedBones.Length!=c.Anchors.Length))
                 throw new InvalidDataException("The selected live hair plan is ambiguous.");
             this.playerIndex=playerIndex;this.objectId=objectId;this.chains=chains;
-            this.settings=settings;this.stillValid=stillValid;this.remoteActorAllowed=remoteActorAllowed;
+            this.settings=settings;this.stillValid=stillValid;this.remoteActorAllowed=remoteActorAllowed;this.remoteFrameAllowed=remoteFrameAllowed;
             try
             {
                 if(stillValid!=null&&!stillValid())throw new InvalidOperationException("Hair or collection changed. Scan again.");
@@ -532,6 +533,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
             callbacks++;
             if(!framework.IsInFrameworkUpdateThread){skipped++;return;}
             try{
+                if(remoteFrameAllowed is not null&&!remoteFrameAllowed()){lastPost=Environment.TickCount64;return;}
                 Reacquire(out var body,out var hair,out var bodyModel,out var hairModel,true);
                 Frame(body,hair,bodyModel,hairModel);
                 lastPost=Environment.TickCount64;
@@ -807,7 +809,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         }
         smoothedLift=null;smoothedRed=null;motionTick=0;broadcastFrame=null;nextBroadcastSample=0;
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
-        chains=[];envelopes=null;stillValid=null;remoteActorAllowed=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
+        chains=[];envelopes=null;stillValid=null;remoteActorAllowed=null;remoteFrameAllowed=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
     }
 
     public void Dispose()

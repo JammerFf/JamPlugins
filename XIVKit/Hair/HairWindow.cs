@@ -20,7 +20,8 @@ internal sealed partial class HairWindow : IDisposable
     readonly IPluginLog log;
     readonly HairLivePreview live;
     readonly HairPhysicsDispatcher dispatcher;
-    readonly HairSyncTransport sync;
+    readonly HairSyncTransport sync,hybridSync;
+    readonly HairHybridReceiver hybridReceiver;
     readonly HairBoneBroadcastTransport boneSync;
     readonly IDalamudPluginInterface pluginInterface;
     readonly ICallGateSubscriber<bool> enabled;
@@ -66,7 +67,7 @@ internal sealed partial class HairWindow : IDisposable
 
     public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
     {
-        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);boneSync=new(pi,framework);
+        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);hybridSync=new(pi,framework,recipeTag:HairSyncTransport.HybridTag);boneSync=new(pi,framework);hybridReceiver=new(pi,framework,FilterIncomingHair,OnIncomingHairApplied);
         preferencePath=Path.Combine(pi.GetPluginConfigDirectory(),"hair-preferences.json");
         HairPreferences? preferences=null;
         try{preferences=HairPreferences.Read(preferencePath);}catch(Exception e){log.Warning("Could not read hair preferences ({Type}); using defaults.",e.GetType().Name);}
@@ -353,7 +354,7 @@ internal sealed partial class HairWindow : IDisposable
                     if(ImGui.Checkbox("Prefer smooth XIVKit sync when possible",ref preferSmoothSync)){RememberPreferences(true);nextSyncCheck=0;}
                     float cm=broadcastIdleDeadband*100f;
                     if(ImGui.SliderFloat("Broadcast idle sway suppression (cm)",ref cm,0,5,"%.1f",ImGuiSliderFlags.AlwaysClamp)){broadcastIdleDeadband=cm/100f;RememberPreferences();}
-                    ImGui.TextWrapped("Higher values ignore more minor hair movements in compatibility broadcasts only (0 = off). Friends without XIVKit use bounded LivePose snapshots. Smooth mode is preferred when all nearby paired players advertise support.");
+                    ImGui.TextWrapped("Higher values ignore more minor hair movements in compatibility broadcasts only (0 = off). Friends without XIVKit use bounded LivePose snapshots. Smooth mode is preferred separately for each XIVKit friend with the compatible LivePose patch. Other friends receive normal snapshots.");
                 }
                 else ImGui.TextWrapped("Smooth sync: friends with XIVKit and live hair sync enabled render your correction locally, without broadcasting continuous bone updates.");
             }

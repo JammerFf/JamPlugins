@@ -115,6 +115,42 @@ internal static class HairBoneBroadcastCodec
         }catch(Exception e)when(e is JsonException or InvalidOperationException or ArgumentException or FormatException or OverflowException){return false;}
     }
 
+    // Marker is ignored by stock LivePose. A patched receiver can recover the exact
+    // original pose by recomposing and comparing the entire unmarked snapshot.
+    const string HybridMarker="XIVKitHairOverlay_v1";
+    internal static bool TryMarkHybrid(string baseJson,string composed,HairBoneSyncFrame frame,out string? marked)
+    {
+        marked=null;if(!TryBase(baseJson,out var basis)||basis is null||!TryBase(composed,out var overlay)||overlay is null||
+            !TryEdits(frame,out var edits))return false;
+        if(edits.Length==0){marked=baseJson;return true;}
+        var list=new JsonArray();
+        // Use the original finite offsets so the receiver runs exactly the same quantization.
+        foreach(var e in frame.Edits)list.Add(new JsonObject{["name"]=e.Name,["partial"]=e.Partial,["x"]=e.Position.X,["y"]=e.Position.Y,["z"]=e.Position.Z,["r"]=e.RedDegrees});
+        overlay[HybridMarker]=new JsonObject{["base"]=basis,["timeline"]=frame.Timeline,["secondary"]=frame.SecondaryTimeline,["edits"]=list};
+        string result=overlay.ToJsonString(Compact);if(result.Length>MaxJson)return false;marked=result;return true;
+    }
+    internal static bool TryFilterHybrid(string raw,out string? manual)
+    {
+        manual=null;if(raw.Length>MaxJson)return false;
+        if(string.IsNullOrEmpty(raw)){manual=string.Empty;return true;}
+        try{
+            if(JsonNode.Parse(raw,documentOptions:new JsonDocumentOptions{MaxDepth=32}) is not JsonObject root)return false;
+            if(!root.ContainsKey(HybridMarker)){if(!TryBase(raw,out _))return false;manual=raw;return true;}
+            if(root[HybridMarker] is not JsonObject meta||meta.Count!=4||meta["base"] is not JsonObject basis||meta["edits"] is not JsonArray list||list.Count is <1 or >24)return false;
+            var edits=new List<HairBoneBroadcastOffset>();
+            foreach(var node in list){
+                if(node is not JsonObject item||item.Count!=6)return false;
+                string? name=item["name"]?.GetValue<string>();if(name is null)return false;
+                edits.Add(new(name,item["partial"]!.GetValue<int>(),new(item["x"]!.GetValue<float>(),item["y"]!.GetValue<float>(),item["z"]!.GetValue<float>()),item["r"]!.GetValue<float>()));
+            }
+            var frame=new HairBoneSyncFrame(0,meta["timeline"]!.GetValue<ushort>(),meta["secondary"]!.GetValue<ushort>(),0,edits.ToArray());
+            if(!TryEdits(frame,out var quantized)||quantized.Length==0)return false;
+            root.Remove(HybridMarker);string candidate=basis.ToJsonString(Compact);
+            if(!TryCompose(candidate,frame,out var expected)||!Equivalent(root.ToJsonString(Compact),expected))return false;
+            manual=candidate;return true;
+        }catch{return false;}
+    }
+
     internal static bool TryCompress(string json,out string? tag)
     {
         tag=null;if(json.Length>MaxJson)return false;

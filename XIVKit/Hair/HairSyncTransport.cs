@@ -109,10 +109,12 @@ internal sealed class HairSyncModeGate
 internal sealed class HairSyncTransport : IDisposable
 {
     internal const string TagName="XIVKit.HairCorrection.v1";
+    internal const string HybridTag="XIVKit.HairCorrection.Hybrid.v1";
     internal const string ReceiverTag="XIVKit.HairCorrection.Receiver.v1";
     internal const string ReceiverReady="1";
     private const int RemoteMin=2,RemoteMax=199,QueueLimit=64,ReadBudget=32;
     private const long DebounceMs=750,ProbeMs=2000;
+    private readonly string tagName;
     private readonly IFramework framework;
     private readonly IDalamudPluginInterface pluginInterface;
     private readonly Func<long> clock;
@@ -132,9 +134,9 @@ internal sealed class HairSyncTransport : IDisposable
     private long nextReceiverRead;
     private bool receiverWanted,receiverOwned;
 
-    internal HairSyncTransport(IDalamudPluginInterface pluginInterface,IFramework framework,Func<long>? clock=null)
+    internal HairSyncTransport(IDalamudPluginInterface pluginInterface,IFramework framework,Func<long>? clock=null,string? recipeTag=null)
     {
-        this.framework=framework;this.pluginInterface=pluginInterface;this.clock=clock??(()=>Environment.TickCount64);
+        this.tagName=recipeTag??TagName;this.framework=framework;this.pluginInterface=pluginInterface;this.clock=clock??(()=>Environment.TickCount64);
         api=pluginInterface.GetIpcSubscriber<(int,int)>("SimpleHeels.ApiVersion");
         setTag=pluginInterface.GetIpcSubscriber<int,string,string,object?>("SimpleHeels.SetTag");
         getTag=pluginInterface.GetIpcSubscriber<int,string,string?>("SimpleHeels.GetTag");
@@ -171,7 +173,7 @@ internal sealed class HairSyncTransport : IDisposable
     private bool PlayerSyncLoaded()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(p.InternalName is "MareSempiterne" or "PlayerSync"));
     private void OnTagChanged(int index,string tag,string? value)
     {
-        if(disposed||index<RemoteMin||index>RemoteMax||!string.Equals(tag,TagName,StringComparison.Ordinal))return;
+        if(disposed||index<RemoteMin||index>RemoteMax||!string.Equals(tag,tagName,StringComparison.Ordinal))return;
         // Never trust the supplied value or retain arbitrary payloads. Queue even removal/invalid
         // notifications; the framework consumer re-reads current data through the verified provider.
         lock(inboxLock){if(!disposed&&changed.Count<QueueLimit)changed.Add((ushort)index);}
@@ -204,7 +206,7 @@ internal sealed class HairSyncTransport : IDisposable
         if(reads>=ReadBudget)return false;
         ++reads;
         try{
-            string? raw=getTag.InvokeFunc(index,TagName);
+            string? raw=getTag.InvokeFunc(index,tagName);
             HairSyncPayload.TryDecode(raw,out payload);
             return true;
         }catch{return false;}
@@ -254,13 +256,13 @@ internal sealed class HairSyncTransport : IDisposable
         try{
             if(!localKnown&&now<nextLocalRead)return;
             if(!localKnown||now>=nextLocalRead){
-                string? raw=getTag.InvokeFunc(0,TagName);lastSent=raw is {Length:>HairSyncPayload.MaxLength}?string.Empty:raw;
+                string? raw=getTag.InvokeFunc(0,tagName);lastSent=raw is {Length:>HairSyncPayload.MaxLength}?string.Empty:raw;
                 localKnown=true;nextLocalRead=now+ProbeMs;
             }
             if(now<nextPublish||string.Equals(lastSent,encoded,StringComparison.Ordinal))return;
             if(!PlayerSyncLoaded()){available=false;Clear();return;}
             nextPublish=now+DebounceMs;
-            setTag.InvokeAction(0,TagName,encoded);
+            setTag.InvokeAction(0,tagName,encoded);
             lastSent=encoded;localKnown=true;nextLocalRead=now+ProbeMs;
         }catch{
             localKnown=false;nextPublish=now+ProbeMs;nextLocalRead=now+ProbeMs;
@@ -271,7 +273,7 @@ internal sealed class HairSyncTransport : IDisposable
     internal bool LocalTagAbsent()
     {
         if(disposed||!framework.IsInFrameworkUpdateThread||!Available)return false;
-        try{return getTag.InvokeFunc(0,TagName) is null;}catch{return false;}
+        try{return getTag.InvokeFunc(0,tagName) is null;}catch{return false;}
     }
     internal void Clear()=>ClearCore(false);
     private void ClearCore(bool force)
@@ -285,8 +287,8 @@ internal sealed class HairSyncTransport : IDisposable
             if(!force&&!localKnown&&now<nextLocalRead)return;
             if(!force&&localKnown&&lastSent is null&&now<nextLocalRead)return;
             string? raw=lastSent;
-            if(force||!localKnown||now>=nextLocalRead)raw=getTag.InvokeFunc(0,TagName);
-            if(raw is not null)removeTag.InvokeAction(0,TagName);
+            if(force||!localKnown||now>=nextLocalRead)raw=getTag.InvokeFunc(0,tagName);
+            if(raw is not null)removeTag.InvokeAction(0,tagName);
             lastSent=null;localKnown=true;nextLocalRead=now+ProbeMs;
         }catch{localKnown=false;nextLocalRead=now+ProbeMs;}
     }
@@ -301,7 +303,7 @@ internal sealed class HairSyncTransport : IDisposable
             string? own=lastSent;bool receiver=receiverOwned;
             try{
                 _=framework.RunOnFrameworkThread(()=>{
-                    try{if(own is not null&&string.Equals(getTag.InvokeFunc(0,TagName),own,StringComparison.Ordinal))removeTag.InvokeAction(0,TagName);}
+                    try{if(own is not null&&string.Equals(getTag.InvokeFunc(0,tagName),own,StringComparison.Ordinal))removeTag.InvokeAction(0,tagName);}
                     catch{}
                     try{if(receiver&&getTag.InvokeFunc(0,ReceiverTag)==ReceiverReady)removeTag.InvokeAction(0,ReceiverTag);}
                     catch{}
