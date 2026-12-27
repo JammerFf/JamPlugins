@@ -38,7 +38,18 @@ class HairMeshTests {
   var pose=new Dictionary<string,HairPoseSolver.PoseFrame>{{"hair_a",new(new(.2f,0,0),rot)},{"hair_b",new(Vector3.Zero,Quaternion.Identity)}};
   var s=sample[0];var expect=(Vector3.Transform(s.Position,rot)+new Vector3(.2f,0,0))*(160/255f)+s.Position*(95/255f);
   Check(Vector3.Distance(HairMeshClearance.Skin(s,rest,pose)!.Value,expect)<1e-6,"Encoded multi-bone weights give exact analytical skin result");
-  pose.Remove("hair_b");Check(HairMeshClearance.Skin(s,rest,pose)==null,"Do not renormalize unavailable pose influences");
+  var weighted=HairMeshClearance.BindWeighted(sample,rest,new HashSet<string>{"hair_a"});
+  Check(weighted.Length==3&&weighted.All(w=>MathF.Abs(w.LiftWeight-160/255f)<1e-6),"Parent lift follows the exact affected blend weight, not dominant-bone ownership");
+  var points=HairMeshClearance.SkinWeighted(weighted,pose);
+  Check(points.Length==3&&points.Any(w=>Vector3.Distance(w.Position,expect)<1e-6),"Weighted sample skinning agrees with analytical result");
+  var scaledPose=new Dictionary<string,HairPoseSolver.PoseFrame>(pose);scaledPose["hair_a"]=scaledPose["hair_a"] with{Scale=new(1,2,1)};
+  var scaledExpect=(Vector3.Transform(s.Position*new Vector3(1,2,1),rot)+new Vector3(.2f,0,0))*(160/255f)+s.Position*(95/255f);
+  Check(HairMeshClearance.SkinWeighted(weighted,scaledPose).Any(w=>Vector3.Distance(w.Position,scaledExpect)<1e-6),"Parent weighted samples use current nonuniform scale");
+  var light=Model();for(int i=0;i<4;i++){light[536+20*i+12]=26;light[536+20*i+13]=229;}
+  Check(HairMeshClearance.Read(light,["hair_a"]).Length==0&&HairMeshClearance.Read(light,["hair_a"],64,.08f).Length==3,"Lower parent sample threshold catches blended hair rejected by dominant envelope");
+  Check(HairMeshClearance.BindWeighted(HairMeshClearance.Read(light,["hair_a"],64,.08f),rest,new HashSet<string>{"hair_a"}).Length==3,"Weak affected vertices remain usable for weighted parent solve");
+  Check(HairMeshClearance.BindWeighted(sample,rest,new HashSet<string>{"other"}).Length==0,"Samples unaffected by Hair A are not treated as moving");
+  pose.Remove("hair_b");Check(HairMeshClearance.SkinWeighted(weighted,pose).Length==0,"Weighted sample refuses incomplete live influences");Check(HairMeshClearance.Skin(s,rest,pose)==null,"Do not renormalize unavailable pose influences");
   rest["hair_a"]=new(new(2,2,2),Quaternion.Identity);Check(HairMeshClearance.BuildEnvelopes(sample,rest).Count==0,"Reject misaligned reference frames");
   Reject(()=>HairMeshClearance.Read(m[..100],["hair_a"]),"Truncated model rejected");
   var invalid=Model();invalid[536+16]=9;Reject(()=>HairMeshClearance.Read(invalid,["hair_a"]),"Weighted invalid bone slot rejected");

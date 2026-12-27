@@ -18,7 +18,8 @@ public static class HairPoseSolver
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
         bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f);
-    public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true);
+    public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true,bool Combine=false,float ChainStrength=.60f,float ChainMove=.08f,float ChainRotation=75f);
+    public readonly record struct WeightedPoint(Vector3 Position,float LiftWeight);
     // Only the canonical hair parent and hair-named descendants may be propagated. No head/body ancestors.
     public static int[] HairADescendants(string[] names,int[] parents,int root)
     {
@@ -223,24 +224,62 @@ public static class HairPoseSolver
         Vector3 direction=lift.BodyRelative?body.Back:Vector3.UnitY;
         if(!lift.Auto)return direction*lift.Amount;
         if(envelopes is null)return null;
-        var points=new List<Vector3>();
+        var points=new List<WeightedPoint>();
         foreach(var (name,offsets) in envelopes){
             if(!Get(frames,name,out var pose))continue;
             for(int i=0;i<Math.Min(offsets.Length,64)&&points.Count<384;i++){
-                var p=offsets[i];if(Finite(p)&&p.LengthSquared()<=1f)points.Add(pose.Position+Vector3.Transform(p*pose.Scale,Quaternion.Normalize(pose.Rotation)));
+                var p=offsets[i];if(Finite(p)&&p.LengthSquared()<=1f)points.Add(new(pose.Position+Vector3.Transform(p*pose.Scale,Quaternion.Normalize(pose.Rotation)),1f));
             }
         }
-        if(points.Count<3)return null;
-        float Score(float amount){float worst=0;foreach(var p in points)worst=Math.Max(worst,Push(body,p+direction*amount).Length());return worst;}
-        float best=0,bestScore=Score(0);if(bestScore<.003f)return Vector3.Zero;
-        if(Vector3.Dot(direction,body.Back)<.15f)return Vector3.Zero;
-        int steps=Math.Clamp((int)MathF.Ceiling(lift.Amount/.0125f),1,36);
-        for(int i=1;i<=steps;i++){
-            float amount=lift.Amount*i/steps,score=Score(amount);
-            if(score<.003f)return direction*amount;
-            if(score<bestScore-.0005f){best=amount;bestScore=score;}
+        return SearchHairALift(body,lift,points);
+    }
+    public static Vector3? HairALiftWeighted(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,Settings collision,HairALiftSettings lift,IReadOnlyList<WeightedPoint> points)
+    {
+        if(!Finite(lift.Amount)||lift.Amount is <0 or >.45f)return null;
+        if(!lift.Auto&&!lift.BodyRelative)return Vector3.UnitY*lift.Amount;
+        if(!TryBody(frames,chains,collision.Clearance,out var body,collision.ExtraUpperClearance))return null;
+        if(!lift.Auto)return (lift.BodyRelative?body.Back:Vector3.UnitY)*lift.Amount;
+        return SearchHairALift(body,lift,points);
+    }
+    private static Vector3? SearchHairALift(Body body,HairALiftSettings lift,IReadOnlyList<WeightedPoint> points)
+    {
+        Vector3 direction=lift.BodyRelative?body.Back:Vector3.UnitY;
+        var usable=points.Where(p=>Finite(p.Position)&&Finite(p.LiftWeight)&&p.LiftWeight is >=.05f and <=1f).Take(384).ToArray();
+        if(usable.Length<3)return null;
+        float Score(Vector3 translation){float worst=0;foreach(var p in usable)worst=Math.Max(worst,Push(body,p.Position+translation*p.LiftWeight).Length());return worst;}
+        Vector3 best=Vector3.Zero;float bestScore=Score(best);if(bestScore<.003f)return best;
+        if(Vector3.Dot(direction,body.Back)<.15f)return best;
+        // A body-relative solve may move a little upward or sideways as well as outward.
+        // Search in ascending displacement, favoring a direct posterior move on ties.
+        var directions=new List<Vector3>{direction};
+        if(lift.BodyRelative){
+            foreach(var d in new[]{body.Back+.55f*body.Up,body.Back+.65f*body.Lateral,body.Back-.65f*body.Lateral,body.Back+.45f*body.Up+.45f*body.Lateral,body.Back+.45f*body.Up-.45f*body.Lateral})
+                if(Normalize(d,out var candidate))directions.Add(candidate);
         }
-        return direction*best;
+        int steps=Math.Clamp((int)MathF.Ceiling(lift.Amount/.015f),1,30);
+        for(int i=1;i<=steps;i++){
+            float amount=lift.Amount*i/steps;
+            foreach(var dir in directions){
+                Vector3 candidate=dir*amount;float score=Score(candidate);
+                if(score<.003f)return candidate;
+                if(score<bestScore-.001f){best=candidate;bestScore=score;}
+            }
+        }
+        return best;
+    }
+
+    // Cancel part of the head's twist about the posed torso's vertical axis. This is measured
+    // against neutral reference orientations, not a hard-coded pose or hairstyle identifier.
+    public static Quaternion CounterHeadTwist(PoseFrame head,PoseFrame headRest,PoseFrame torso,PoseFrame torsoRest,Vector3 up,float strength,float maxDegrees)
+    {
+        if(!FrameValid(head)||!FrameValid(headRest)||!FrameValid(torso)||!FrameValid(torsoRest)||!Normalize(up,out up)||!Finite(strength)||!Finite(maxDegrees)||strength<0||strength>1||maxDegrees<0||maxDegrees>100)return Quaternion.Identity;
+        var hd=Quaternion.Normalize(head.Rotation*Quaternion.Conjugate(Quaternion.Normalize(headRest.Rotation)));
+        var td=Quaternion.Normalize(torso.Rotation*Quaternion.Conjugate(Quaternion.Normalize(torsoRest.Rotation)));
+        var relative=Quaternion.Normalize(hd*Quaternion.Conjugate(td));
+        if(relative.W<0)relative=new(-relative.X,-relative.Y,-relative.Z,-relative.W);
+        var v=new Vector3(relative.X,relative.Y,relative.Z);float along=Vector3.Dot(v,up);
+        float signed=2*MathF.Atan2(along,relative.W);float angle=Math.Clamp(-signed*strength,-maxDegrees*MathF.PI/180,maxDegrees*MathF.PI/180);
+        return Finite(angle)?Quaternion.CreateFromAxisAngle(up,angle):Quaternion.Identity;
     }
 
     public static Correction[] Solve(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,

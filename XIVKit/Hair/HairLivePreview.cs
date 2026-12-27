@@ -54,6 +54,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
     Connection[] hairAConnections=[];
     Owned? hairAOwned;
     readonly Dictionary<int,Owned> hairARootOwned=new();
+    Dictionary<string,int> sampleBodyIndices=new(StringComparer.Ordinal),sampleHairIndices=new(StringComparer.Ordinal);
+    HashSet<string> affectedSampleNames=new(StringComparer.Ordinal);
+    HairMeshClearance.BoundSample[] parentWeighted=[];
+    HairPoseSolver.PoseFrame? neutralHead,neutralTorso;
 
     readonly record struct PoseIdentity(nint Pose,nint Skeleton,nint Bones,nint Parents,nint Model,int Count);
     readonly record struct Identity(nint Actor,nint Draw,nint Skeleton,nint Partials,int Count,int HairPartial,PoseIdentity Body,PoseIdentity Hair);
@@ -153,9 +157,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 framework.Update+=OnUpdate;
                 if(usePostPhysics)postPhysicsHook!.Enable();
             }
-            catch
+            catch(Exception e)
             {
-                StopCore("Live preview could not be bound. No native transforms were written.",false);
+                StopCore(e is InvalidOperationException or InvalidDataException?e.Message:"Live preview could not be bound. No native transforms were written.",false);
                 throw;
             }
         }
@@ -244,15 +248,13 @@ internal sealed unsafe class HairLivePreview : IDisposable
         if(!Connected(bodyModel,hairModel))throw new InvalidOperationException("Body and hair poses are not in a matching model-space frame.");
         if(hairALift is not null)BindHairA(skeleton,body,hair,modelBones??[]);
         identity=new(actor,(nint)draw,(nint)skeleton,(nint)skeleton->PartialSkeletons,count,hairPartial,bodyPose,hairPose);
-        if(meshSamples is { })
-        {
+        if(hairALift is { } parentMode){
+            if(parentMode.Combine){try{var cache=new Dictionary<int,HairPoseSolver.PoseFrame>();if(bodyIndices.TryGetValue("j_kao",out int hi)&&bodyIndices.TryGetValue("j_sebo_c",out int ti)){neutralHead=Reference(body,hi,cache,0);neutralTorso=Reference(body,ti,cache,0);}}catch(InvalidOperationException){neutralHead=neutralTorso=null;}}
+            if(parentMode.Auto)BindParentSamples(body,hair,meshSamples??[]);
+        }else if(meshSamples is { }){
             var rest=ReferenceFrames(body,hair);
             envelopes=HairMeshClearance.BuildEnvelopes(meshSamples,rest);
-            if(hairALift is not null){
-                envelopes=envelopes.Where(p=>bodyIndices.TryGetValue(p.Key,out int b)&&hairADescendants.Contains(b)||hairIndices.TryGetValue(p.Key,out int h)&&liftedHairIndices.Contains(h)).ToDictionary(p=>p.Key,p=>p.Value,StringComparer.Ordinal);
-            }
-            if(envelopes.Count==0||(hairALift is null&&!envelopes.Keys.Any(hairIndices.ContainsKey)))
-                throw new InvalidOperationException("No verified mesh sample envelope was compatible with the loaded hair skeleton.");
+            if(envelopes.Count==0||!envelopes.Keys.Any(hairIndices.ContainsKey))throw new InvalidOperationException("No verified mesh sample envelope was compatible with the loaded hair skeleton.");
         }
     }
 
@@ -274,6 +276,31 @@ internal sealed unsafe class HairLivePreview : IDisposable
         foreach(int b in hairADescendants)bodyIndices[names[b]]=b;
         var roots=hairAConnections.Select(c=>c.Hair).ToHashSet();
         foreach(int i in hairIndices.Values){int x=i,depth=0;while(x>=0&&!roots.Contains(x)){if(x>=hair->Skeleton->Bones.Length||++depth>hair->Skeleton->Bones.Length)throw new InvalidOperationException("Hair attachment hierarchy changed.");x=hair->Skeleton->ParentIndices[x];}if(x>=0)liftedHairIndices.Add(i);}
+    }
+
+    bool MovesWithHairA(hkaPose* hair,int index){
+        var roots=hairAConnections.Select(c=>c.Hair).ToHashSet();int x=index,depth=0;
+        while(x>=0&&!roots.Contains(x)){if(x>=hair->Skeleton->Bones.Length||++depth>hair->Skeleton->Bones.Length)return false;x=hair->Skeleton->ParentIndices[x];}
+        return x>=0;
+    }
+    void BindParentSamples(hkaPose* body,hkaPose* hair,HairMeshClearance.Sample[] samples)
+    {
+        var wanted=samples.SelectMany(s=>s.Influences).Select(w=>w.Bone).Distinct(StringComparer.Ordinal).Take(129).ToHashSet(StringComparer.Ordinal);
+        if(wanted.Count==0||wanted.Count>128)throw new InvalidOperationException("No bounded Hair A sample influence set; try manual lift.");
+        var b=FindNames(body,wanted);var h=FindNames(hair,wanted);
+        var bodyCache=new Dictionary<int,HairPoseSolver.PoseFrame>();var hairCache=new Dictionary<int,HairPoseSolver.PoseFrame>();
+        foreach(var c in connections){try{hairCache[c.Hair]=Reference(body,c.Body,bodyCache,0);}catch(InvalidOperationException){}}
+        var rest=new Dictionary<string,HairPoseSolver.PoseFrame>(StringComparer.Ordinal);
+        foreach(var name in wanted){
+            bool bb=b.TryGetValue(name,out int bi),hh=h.TryGetValue(name,out int hi);
+            if(bb&&hh&&!connections.Any(c=>c.Body==bi&&c.Hair==hi))continue;
+            try{
+                if(bb){rest[name]=Reference(body,bi,bodyCache,0);sampleBodyIndices[name]=bi;if(hairADescendants.Contains(bi))affectedSampleNames.Add(name);}
+                else if(hh){rest[name]=Reference(hair,hi,hairCache,0,true);sampleHairIndices[name]=hi;if(MovesWithHairA(hair,hi))affectedSampleNames.Add(name);}
+            }catch(InvalidOperationException){/* Skip only samples missing a complete validated rest frame. */}
+        }
+        parentWeighted=HairMeshClearance.BindWeighted(samples,rest,affectedSampleNames);
+        if(parentWeighted.Length<3)throw new InvalidOperationException($"No complete weighted Hair A sample set ({samples.Length} candidates, {affectedSampleNames.Count} moving influence names, {parentWeighted.Length} usable). Try manual lift.");
     }
 
     static Connection[] BindConnections(GameSkeleton* skeleton,int partial,hkaPose* body,hkaPose* hair)
@@ -385,6 +412,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
             if(body->Skeleton->Bones[index].Name.String!=name)throw new InvalidOperationException("Body bone layout changed.");
         foreach(var (name,index) in hairIndices)
             if(hair->Skeleton->Bones[index].Name.String!=name)throw new InvalidOperationException("Hair bone layout changed.");
+        foreach(var (name,index) in sampleBodyIndices)if(body->Skeleton->Bones[index].Name.String!=name)throw new InvalidOperationException("Weighted body influence changed.");
+        foreach(var (name,index) in sampleHairIndices)if(hair->Skeleton->Bones[index].Name.String!=name)throw new InvalidOperationException("Weighted hair influence changed.");
         if(checkConnections&&!Connected(bodyModel,hairModel))
             throw new InvalidOperationException("Hair and body model-space frames diverged. Live preview stopped.");
     }
@@ -471,6 +500,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
     void Frame(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
         if(hairALift is not null){FrameHairA(body,hair,bodyModel,hairModel);return;}
+        FrameChain(hair,bodyModel,hairModel,settings,Quaternion.Identity);
+    }
+    void FrameChain(hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel,HairPoseSolver.Settings chainSettings,Quaternion counter)
+    {
         var frames=new Dictionary<string,HairPoseSolver.PoseFrame>(StringComparer.Ordinal);
         foreach(var (name,index) in bodyIndices)
         {
@@ -491,7 +524,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
             if(owned.TryGetValue(name,out var old)&&Near(f,old.Written))f=old.Original;
             baseline[name]=f;frames[name]=new HairPoseSolver.PoseFrame(Position(f),Rotation(f)){Scale=envelopes!=null?Scale(f):Vector3.One};
         }
-        var solved=HairPoseSolver.Solve(frames,chains,settings,envelopes);
+        var solved=HairPoseSolver.Solve(frames,chains,chainSettings,envelopes);
         if(solved.Length>hairIndices.Count)throw new InvalidDataException("Too many corrective bone transforms.");
         var correction=solved.ToDictionary(c=>c.Name,StringComparer.Ordinal);
         if(correction.Keys.Any(n=>!hairIndices.ContainsKey(n)))throw new InvalidDataException("A solver result did not belong to the selected hair chain.");
@@ -501,9 +534,13 @@ internal sealed unsafe class HairLivePreview : IDisposable
             var from=baseline[name];var desired=from;
             if(correction.TryGetValue(name,out var c))
             {
+                if(counter!=Quaternion.Identity&&chains.Any(ch=>ch.NamedBones[0]==name)){
+                    Quaternion baseQ=Quaternion.Normalize(Rotation(from));var counterQ=Quaternion.Normalize(counter*c.Rotation);float a=2*MathF.Acos(Math.Clamp(MathF.Abs(Quaternion.Dot(baseQ,counterQ)),0,1));float limit=chainSettings.MaxRotationDegrees*MathF.PI/180f;
+                    if(a>limit&&a>1e-5f)counterQ=Quaternion.Normalize(Quaternion.Slerp(baseQ,counterQ,limit/a));c=c with{Rotation=counterQ};
+                }
                 if(!Finite(c.Position)||!Finite(c.Rotation)||c.Rotation.LengthSquared() is <.99f or >1.01f||
-                    Vector3.Distance(c.Position,Position(from))>(settings.BackHug?.405f:.26f)||
-                    Math.Abs(Quaternion.Dot(c.Rotation,Rotation(from)))<(settings.BackHug?.63f:.70f))
+                    Vector3.Distance(c.Position,Position(from))>(chainSettings.BackHug?.405f:.26f)||
+                    Math.Abs(Quaternion.Dot(c.Rotation,Rotation(from)))<(chainSettings.BackHug?.63f:.70f))
                     throw new InvalidDataException("A live hair correction exceeded its safe pose bounds.");
                 desired.Translation.X=c.Position.X;desired.Translation.Y=c.Position.Y;desired.Translation.Z=c.Position.Z;
                 var q=Quaternion.Normalize(c.Rotation);
@@ -548,12 +585,19 @@ internal sealed unsafe class HairLivePreview : IDisposable
     void FrameHairA(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
         var current=bodyModel[hairAIndex];if(!Valid(current))throw new InvalidOperationException("Hair A transform is invalid.");
+        var mode=hairALift!;
+        foreach(var name in owned.Keys.ToArray())if(!hairIndices.TryGetValue(name,out int index)||!Near(hairModel[index],owned[name].Written))owned.Remove(name);
         var baseline=hairAOwned is { } own&&Near(current,own.Written)?own.Original:current;
         Vector3 prior=Position(current)-Position(baseline);
         var frames=new Dictionary<string,HairPoseSolver.PoseFrame>(StringComparer.Ordinal);
         foreach(var (name,index) in bodyIndices){var f=bodyModel[index];if(!Valid(f))throw new InvalidOperationException("Body pose contains unsupported transforms.");var affected=hairADescendants.Contains(index);var scale=hairALift!.Auto&&(affected||name is "j_sebo_a" or "j_sebo_b" or "j_sebo_c" or "j_kubi")?Scale(f):Vector3.One;if(!HairPoseSolver.SupportedScale(scale))throw new InvalidOperationException("Unsupported scaling for automatic Hair A lift; try manual lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affected?prior:Vector3.Zero),Rotation(f)){Scale=scale};}
         foreach(var (name,index) in hairIndices)if(liftedHairIndices.Contains(index)){var f=hairModel[index];if(!Valid(f)||hairALift!.Auto&&!HairPoseSolver.SupportedScale(Scale(f)))throw new InvalidOperationException("Unsupported hair transform for automatic lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-prior,Rotation(f)){Scale=hairALift!.Auto?Scale(f):Vector3.One};}
-        var offset=HairPoseSolver.HairALift(frames,chains,settings,hairALift!,envelopes)??throw new InvalidOperationException("Unable to calculate automatic Hair A lift from verified mesh samples. Try manual lift.");
+        if(mode.Auto){
+            foreach(var (name,index) in sampleBodyIndices){var f=bodyModel[index];if(Valid(f)&&HairPoseSolver.SupportedScale(Scale(f)))frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affectedSampleNames.Contains(name)?prior:Vector3.Zero),Rotation(f)){Scale=Scale(f)};}
+            foreach(var (name,index) in sampleHairIndices){var f=hairModel[index];if(owned.TryGetValue(name,out var old)&&Near(f,old.Written))f=old.Original;if(Valid(f)&&HairPoseSolver.SupportedScale(Scale(f)))frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affectedSampleNames.Contains(name)?prior:Vector3.Zero),Rotation(f)){Scale=Scale(f)};}
+        }
+        var points=mode.Auto?HairMeshClearance.SkinWeighted(parentWeighted,frames):[];
+        var offset=HairPoseSolver.HairALiftWeighted(frames,chains,settings,mode,points)??throw new InvalidOperationException($"Unable to calculate weighted Hair A lift ({points.Length} valid posed samples). Try manual lift.");
         if(!Finite(offset)||offset.LengthSquared()>.451f*.451f)throw new InvalidDataException("Hair A lift exceeded the movement bound.");
         var desired=WithOffset(baseline,offset);
         Vector3 delta=Position(desired)-Position(current);
@@ -563,9 +607,19 @@ internal sealed unsafe class HairLivePreview : IDisposable
         hairAOwned=Near(baseline,desired)?null:new(baseline,desired);
         WriteParentPosition(body,hairAIndex,current,desired);
         foreach(var w in writes){if(!Near(w.Original,w.Desired))hairARootOwned[w.Index]=new(w.Original,w.Desired);else hairARootOwned.Remove(w.Index);WriteParentPosition(hair,w.Index,w.Current,w.Desired);}
-        correctedBones=hairAOwned is null?0:1;
+        int parentCount=hairAOwned is null?0:1;
         string stage=usePostPhysics?$"Post-physics ({callbacks-skipped} safe callbacks)":"Framework";
-        status=$"{stage}: Hair A position-only {offset.Length()*100f:F1} cm ({(hairALift!.Auto?"automatic":"manual")}); no custom chain rotation.";
+        if(mode.Combine){
+            // Propagated parent changes translate already-owned custom-chain transforms by the same delta.
+            foreach(var name in owned.Keys.ToArray())if(hairIndices.TryGetValue(name,out var ix)&&liftedHairIndices.Contains(ix)){var o=owned[name];owned[name]=new(WithOffset(o.Original,delta),WithOffset(o.Written,delta));}
+            Reacquire(out _,out var syncedHair,out var syncedBody,out var syncedHairModel,true);
+            var chainSettings=settings with{Strength=Math.Clamp(mode.ChainStrength,.1f,1f),MaxRootTranslation=Math.Clamp(mode.ChainMove*.45f,0,.09f),MaxChildTranslation=Math.Clamp(mode.ChainMove,0,.20f),MaxRotationDegrees=Math.Clamp(mode.ChainRotation,0,100f),TranslateRoot=true,Rotate=true,FollowAnchors=true,BackHug=true};
+            Quaternion twist=Quaternion.Identity;
+            if(neutralHead is { } hRest&&neutralTorso is { } tRest&&frames.TryGetValue("j_kao",out var hNow)&&frames.TryGetValue("j_sebo_c",out var tNow)&&frames.TryGetValue("j_sebo_b",out var lower))twist=HairPoseSolver.CounterHeadTwist(hNow,hRest,tNow,tRest,tNow.Position-lower.Position,chainSettings.Strength,chainSettings.MaxRotationDegrees);
+            FrameChain(syncedHair,syncedBody,syncedHairModel,chainSettings,twist);
+            int chainCount=correctedBones;correctedBones=parentCount+chainCount;
+            status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}) + {chainCount} custom chain bone(s).";
+        }else{correctedBones=parentCount;status=$"{stage}: Hair A position-only {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); no custom chain rotation.";}
     }
     void RestoreHairA(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
@@ -614,18 +668,18 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 if(stillValid==null||stillValid())
                 {
                     Reacquire(out var body,out var hair,out var bodyModel,out var model,false);
-                    if(hairALift is not null)RestoreHairA(body,hair,bodyModel,model);
                     foreach(var (name,old) in owned)
                     {
                         if(!hairIndices.TryGetValue(name,out int index)||!Near(model[index],old.Written))continue;
                         var dest=hair->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.DontPropagate);
                         if(dest!=null&&Near(*dest,old.Written))WriteTransform(dest,old.Original);
                     }
+                    if(hairALift is not null)RestoreHairA(body,hair,bodyModel,model);
                 }
             }catch(Exception e){log.Warning("Live hair restoration skipped ({Type}); the game will refresh its pose.",e.GetType().Name);}
         }
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
-        chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();correctedBones=0;status=message;
+        chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;correctedBones=0;status=message;
     }
 
     public void Dispose()

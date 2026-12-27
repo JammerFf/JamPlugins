@@ -32,8 +32,8 @@ internal sealed class HairWindow : IDisposable
     readonly string workspace;
     bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
     float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
-    float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f,liveDrapeClearance=.105f,liveDrapeStrength=.85f,liveUpperExtra=0f,liveHairALift=.20f;
-    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false,liveBackHug=false,liveHairA=false,liveHairAAuto=true,liveHairABack=true;
+    float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f,liveDrapeClearance=.105f,liveDrapeStrength=.85f,liveUpperExtra=0f,liveHairALift=.20f,liveCombinedStrength=.60f,liveCombinedMove=.08f,liveCombinedTurn=75f;
+    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false,liveBackHug=false,liveHairA=false,liveHairAAuto=true,liveHairABack=true,liveHairACombine=false;
     bool segmentCapsules,widerSwing,reduceAnimationPull,lighterHair,moreSolverPasses,releaseFixedLength,pinExistingAnchor,drapeWeights;
     float drapeAmount=.20f;
     string status="Scan your current hairstyle.";
@@ -136,7 +136,7 @@ internal sealed class HairWindow : IDisposable
             try{chains=HairLivePreview.BuildChains(h,names);if(chains.Length>0)samples=HairMeshClearance.Read(m,chains.SelectMany(c=>c.NamedBones).Distinct());}
             catch(InvalidDataException){/* Native collision remains available for an unsupported live or mesh layout. */}
             HairMeshClearance.Sample[] parentSamples=[];
-            try{var targets=names.Where(n=>n.StartsWith("j_kami_",StringComparison.Ordinal)).Concat(chains.SelectMany(c=>c.NamedBones)).Distinct().Take(64).ToArray();if(targets.Length>0)parentSamples=HairMeshClearance.Read(m,targets);}
+            try{var targets=names.Where(n=>n.StartsWith("j_kami_",StringComparison.Ordinal)).Concat(chains.SelectMany(c=>c.NamedBones)).Distinct().Take(64).ToArray();if(targets.Length>0)parentSamples=HairMeshClearance.Read(m,targets,96,.08f);}
             catch(InvalidDataException){/* Manual Hair A remains available if the bone relationship verifies. */}
             var found=new Scan(s,summary,Hash(h),Hash(b),Hash(m),Hash(reference),stock,chains,samples,names,parentSamples);
             await framework.RunOnFrameworkThread(()=>{Alive();if(Capture()!=s)throw new InvalidOperationException("Hair or collection changed during scan. Scan again.");scanned=found;status=summary.MovingNodes>0?$"Ready: {summary.Chains} compatible moving hair chain(s), {summary.MovingNodes} free nodes.":"This hair is not driven by compatible physics bones. A mesh/rig edit is required.";});
@@ -181,7 +181,7 @@ internal sealed class HairWindow : IDisposable
     {
         if(scanned is not { } old||old.LiveChains.Length==0)return;
         var settings=new HairPoseSolver.Settings(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra);
-        var hairA=liveHairA?new HairPoseSolver.HairALiftSettings(liveHairALift,liveHairAAuto,liveHairABack):null;
+        var hairA=liveHairA?new HairPoseSolver.HairALiftSettings(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn):null;
         var useMesh=hairA is null?liveMesh:hairA.Auto;var post=livePostPhysics;var drapedModel=previewModelBytes;
         Run(async()=>{
             var samples=useMesh?(hairA is not null?old.ParentSamples:drapedModel is not null?HairMeshClearance.Read(drapedModel,old.LiveChains.SelectMany(c=>c.NamedBones).Distinct()):old.MeshSamples):null;
@@ -248,12 +248,14 @@ internal sealed class HairWindow : IDisposable
                     ImGui.BeginDisabled(live.Running);
                     ImGui.Checkbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
                     if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
-                    ImGui.Checkbox("Hair A position-only lift (experimental)",ref liveHairA);
+                    ImGui.Checkbox("Hair A lift (experimental)",ref liveHairA);
                     if(liveHairA){
-                        ImGui.TextWrapped("Lift the verified standard Hair A bone and its hair-only descendants, without rotating or individually editing the original physics chain. Clear manual offset before testing.");
+                        ImGui.TextWrapped("Lift the verified standard Hair A bone and its hair-only descendants without rotating Hair A. Optional combined mode also adjusts the custom physics chain. Clear manual offsets first.");
                         ImGui.Checkbox("Automatically find minimum lift",ref liveHairAAuto);
                         ImGui.Checkbox("Use body-relative outward direction",ref liveHairABack);
                         ImGui.SliderFloat(liveHairAAuto?"Maximum Hair A lift (m)":"Manual Hair A lift (m)",ref liveHairALift,0,.45f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        ImGui.Checkbox("Also correct custom hair chain (combined)",ref liveHairACombine);
+                        if(liveHairACombine){ImGui.SliderFloat("Chain strength",ref liveCombinedStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);ImGui.SliderFloat("Max chain move (m)",ref liveCombinedMove,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);ImGui.SliderFloat("Max chain turn (deg)",ref liveCombinedTurn,0,100,"%.0f",ImGuiSliderFlags.AlwaysClamp);}
                         if(liveHairAAuto){ImGui.TextDisabled($"{scan.ParentSamples.Length} candidate mesh samples (verified at start).");ImGui.SliderFloat("Hair A collision clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);ImGui.SliderFloat("Extra upper-back / neck clearance (m)",ref liveUpperExtra,0,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);}
                     }else{
                     ImGui.Checkbox("Translate hair roots",ref liveTranslateRoot);

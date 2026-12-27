@@ -11,6 +11,34 @@ public static class HairMeshClearance
 {
     public record Influence(string Bone,float Weight);
     public record Sample(string Target,Vector3 Position,Influence[] Influences);
+    public record BoundInfluence(string Bone,float Weight,Vector3 Local);
+    public record BoundSample(BoundInfluence[] Influences,float LiftWeight);
+    public static BoundSample[] BindWeighted(IEnumerable<Sample> samples,IReadOnlyDictionary<string,HairPoseSolver.PoseFrame> rest,IReadOnlySet<string> affected)
+    {
+        var result=new List<BoundSample>();
+        foreach(var s in samples.Take(1024)){
+            if(!Finite(s.Position)||s.Influences.Length is <1 or >8)continue;
+            var influences=new List<BoundInfluence>();float sum=0,lift=0;bool valid=true;
+            foreach(var w in s.Influences){
+                if(!float.IsFinite(w.Weight)||w.Weight<=0||w.Weight>1||!rest.TryGetValue(w.Bone,out var r)||!Valid(r)||!HairPoseSolver.SupportedScale(r.Scale)){valid=false;break;}
+                var local=Vector3.Transform(s.Position-r.Position,Quaternion.Conjugate(Quaternion.Normalize(r.Rotation)))/r.Scale;
+                if(!Finite(local)||local.LengthSquared()>4){valid=false;break;}
+                influences.Add(new(w.Bone,w.Weight,local));sum+=w.Weight;if(affected.Contains(w.Bone))lift+=w.Weight;
+            }
+            if(valid&&Math.Abs(sum-1)<=.001f&&lift>=.05f&&lift<=1.001f){result.Add(new(influences.ToArray(),Math.Clamp(lift,0,1)));if(result.Count>=384)break;}
+        }
+        return result.ToArray();
+    }
+    public static HairPoseSolver.WeightedPoint[] SkinWeighted(IEnumerable<BoundSample> samples,IReadOnlyDictionary<string,HairPoseSolver.PoseFrame> posed)
+    {
+        var result=new List<HairPoseSolver.WeightedPoint>();
+        foreach(var s in samples.Take(384)){
+            Vector3 p=default;bool valid=true;
+            foreach(var w in s.Influences){if(!posed.TryGetValue(w.Bone,out var f)||!Valid(f)||!HairPoseSolver.SupportedScale(f.Scale)){valid=false;break;}p+=w.Weight*(f.Position+Vector3.Transform(w.Local*f.Scale,Quaternion.Normalize(f.Rotation)));}
+            if(valid&&Finite(p))result.Add(new(p,s.LiftWeight));
+        }
+        return result.ToArray();
+    }
     const int MaxTotalVertices=400000;
     static readonly Vector3[] Axes=[Vector3.UnitX,-Vector3.UnitX,Vector3.UnitY,-Vector3.UnitY,Vector3.UnitZ,-Vector3.UnitZ,
         new(1,1,1),new(-1,1,1),new(1,-1,1),new(-1,-1,1),new(1,1,-1),new(-1,1,-1),new(1,-1,-1),new(-1,-1,-1)];
@@ -50,9 +78,9 @@ public static class HairMeshClearance
     /// <summary>Sample vertices referenced by LOD0 indices, not unused shape replacement vertices or lower LODs.
     /// A target is the strongest of the requested bones on the vertex; only a target carrying >= 35% weight qualifies.
     /// Relevant meshes must use Float3 positions and matching packed 4/8 BYTE weight/index declarations.</summary>
-    public static Sample[] Read(byte[] native,IEnumerable<string> targetBones,int maxPerBone=64)
+    public static Sample[] Read(byte[] native,IEnumerable<string> targetBones,int maxPerBone=64,float minTargetWeight=.35f)
     {
-        Check(native is not null&&targetBones is not null&&maxPerBone is >=16 and <=128,"Invalid hair sampling request.");
+        Check(native is not null&&targetBones is not null&&maxPerBone is >=16 and <=128&&float.IsFinite(minTargetWeight)&&minTargetWeight is >=.05f and <=.5f,"Invalid hair sampling request.");
         var targets=targetBones!.Distinct(StringComparer.Ordinal).Take(65).ToHashSet(StringComparer.Ordinal);
         Check(targets.Count is >0 and <=64&&targets.All(s=>!string.IsNullOrEmpty(s)&&s.Length<=31&&s.All(c=>c is >= ' ' and <= '~')),"Invalid target bone set.");
         var b=native!;
@@ -95,7 +123,7 @@ public static class HairMeshClearance
                     Check(sum is >=250 and <=260,"Hair mesh's byte blend weights do not sum to a supported total.");
                     int best=-1;
                     for(int t=0;t<ninf;t++)if(targets.Contains(slots[si[t]])&&(best<0||sw[t]>sw[best]))best=t;
-                    if(best<0||sw[best]<sum*.35f)continue;
+                    if(best<0||sw[best]<sum*minTargetWeight)continue;
                     var point=new Vector3(F(b,po),F(b,po+4),F(b,po+8));Check(Finite(point)&&point.LengthSquared()<100,"Hair position is invalid.");
                     var target=slots[si[best]];var bucket=buckets[target];uint key=uint.MaxValue-Hash((uint)(j*65536+v));
                     if(!bucket.Wants(point,key))continue;var influences=new Influence[ninf];

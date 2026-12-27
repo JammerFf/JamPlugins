@@ -85,6 +85,17 @@ class HairPoseTests
  Check(HairALift(liftProne,[chain],opt,new(.3f,true,true),liftMesh) is { } pl&&Near(pl,Vector3.Transform(autoLift!.Value,proneQ),.0002f),"Adaptive Hair A lift rotates with the prone body");
  Check(HairADescendants(["n_root","j_kao","j_kami_a","j_kami_b","j_sebo_c"],[-1,0,1,2,0],2).SequenceEqual(new[]{2,3}),"Only hair-named verified descendants are eligible for propagation");
  Check(HairADescendants(["n_root","j_kami_a","n_hara"],[-1,0,1],1).Length==0&&HairADescendants(["n_root","j_kao"],[-1,0],1).Length==0,"Refuse anatomical descendants and incorrect parent bones");
+ var weightedPoints=new[]{new WeightedPoint(new(0,1.30f,-.015f),.5f),new WeightedPoint(new(.01f,1.28f,-.015f),.5f),new WeightedPoint(new(-.01f,1.28f,-.015f),.5f)};
+ var weightedLift=HairALiftWeighted(liftPose,[chain],opt,new(.3f,true,true),weightedPoints);
+ Check(weightedLift is { } wlift&&wlift.Length()>autoLift!.Value.Length()*1.5f&&wlift.Length()<=.30001f,"Partially weighted hair requires more parent movement than wholly attached hair");
+ var weakCap=HairALiftWeighted(liftPose,[chain],opt,new(.05f,true,true),weightedPoints);
+ Check(weakCap is { } wc&&wc.Length()<=.05001f,"Weighted automated correction respects its movement cap");
+ Check(HairALiftWeighted(liftPose,[chain],opt,new(.3f,true,true),weightedPoints.Take(2).ToArray())==null,"Weighted solve requires an actual sample set");
+ var neutral=F(0,1.5f,0);var leftHead=neutral with{Rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitY,.9f)};var rightHead=neutral with{Rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitY,-.9f)};
+ var cLeft=CounterHeadTwist(leftHead,neutral,neutral,neutral,Vector3.UnitY,1,100);var cRight=CounterHeadTwist(rightHead,neutral,neutral,neutral,Vector3.UnitY,1,100);
+ Check(System.MathF.Abs(Quaternion.Dot(cLeft*leftHead.Rotation,Quaternion.Identity))>.9999f&&System.MathF.Abs(Quaternion.Dot(cRight*rightHead.Rotation,Quaternion.Identity))>.9999f,"Custom hair root counter-rotates opposite left and right head turns");
+ Check(CounterHeadTwist(leftHead,neutral,leftHead,neutral,Vector3.UnitY,1,100)==Quaternion.Identity,"Do not compensate for turning the entire torso");
+ var pitch=neutral with{Rotation=Quaternion.CreateFromAxisAngle(Vector3.UnitX,.7f)};Check(CounterHeadTwist(pitch,neutral,neutral,neutral,Vector3.UnitY,1,100)==Quaternion.Identity,"Head pitch does not create false yaw correction");
  var high=Body();high[chain.NamedBones[0]]=F(0,1.65f,-.2f);high[chain.NamedBones[1]]=F(0,1.25f,-.2f);high[chain.NamedBones[2]]=F(0,.91f,-.2f);
  var highRes=Solve(high,[chain],opt);Check(Near(highRes[0].Position,high[chain.NamedBones[0]].Position),"High already-clear root stays still despite anchor-driven child sway");
  var fallback=Body();fallback.Remove("j_mune_l");fallback.Remove("j_mune_r");Check(Solve(fallback,[chain],opt).Length==3,"Original back anchors disambiguate posterior if chest frames absent");
