@@ -1,6 +1,6 @@
 using System.Numerics;
 using Dalamud.Plugin.Services;
-using Dalamud.Hooking;
+using Dalamud.Game.ClientState.Objects.SubKinds;
 using FFXIVClientStructs.FFXIV.Client.Game.Character;
 using FFXIVClientStructs.FFXIV.Client.Graphics.Scene;
 using FFXIVClientStructs.Havok.Animation.Rig;
@@ -10,9 +10,10 @@ using GameSkeleton=FFXIVClientStructs.FFXIV.Client.Graphics.Render.Skeleton;
 namespace JTweaks.Hair;
 
 /// <summary>
-/// Explicit, session-only local-player pose preview. Optional post-physics hook, no other-actor edits,
-/// no body transform edits, no saved mod. Native pointers are reacquired and matched on the
-/// framework thread each update; never use cached pointers as an address to dereference.
+/// A verified local or explicitly permitted synchronized-player hair session.
+/// Only hair transforms are edited. The shared physics dispatcher owns the hook.
+/// Each remote edit requires an SDK-managed player identity and live PSync membership;
+/// no cached native pointer is used as an address to dereference.
 /// </summary>
 internal sealed unsafe class HairLivePreview : IDisposable
 {
@@ -22,12 +23,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
     readonly IObjectTable objects;
     readonly IClientState client;
     readonly IPluginLog log;
-    readonly ISigScanner scanner;
-    readonly IGameInteropProvider interop;
-    // Same post-physics update stage documented by LivePose (see third-party notices).
-    private const string PostPhysicsSignature="48 89 5C 24 ?? 48 89 6C 24 ?? 48 89 74 24 ?? 57 41 54 41 56 48 83 EC ?? 48 8B 59 ?? 45 33 E4";
-    private delegate nint PostPhysicsDelegate(nint arg);
-    private PostPhysicsSession? postPhysicsHook;
+    readonly HairPhysicsDispatcher dispatcher;
+    readonly bool remote;
+    IDisposable? physicsRegistration;
+    Func<nint,bool>? remoteActorAllowed;
     private bool usePostPhysics;
     private long callbacks,skipped,lastPost;
     private string? postError;
@@ -74,8 +73,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
     public string Status{get{lock(gate)return status;}}
     public int CorrectedBones{get{lock(gate)return correctedBones;}}
 
-    public HairLivePreview(IFramework framework,IObjectTable objects,IClientState client,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
-    {this.framework=framework;this.objects=objects;this.client=client;this.log=log;this.scanner=scanner;this.interop=interop;}
+    public HairLivePreview(IFramework framework,IObjectTable objects,IClientState client,IPluginLog log,HairPhysicsDispatcher dispatcher,bool remote=false)
+    {this.framework=framework;this.objects=objects;this.client=client;this.log=log;this.dispatcher=dispatcher;this.remote=remote;}
 
     /// <summary>Only original back-hair chains with exact named MDL bones and native spine
     /// attraction evidence. The animation-controlled root can be moved by this separate
@@ -127,22 +126,28 @@ internal sealed unsafe class HairLivePreview : IDisposable
 
     /// <summary>Must be invoked on framework thread after validating exact scanned PHyb/MDL
     /// and collection. stillValid should check the original actor/collection/hair identity,
-    /// not perform native writes. It is called at start and at most once per second thereafter.</summary>
+    /// not perform native writes. It is called at start and at most once per second thereafter.
+    /// Remote sessions additionally require a fast, host-validated managed-address predicate and
+    /// only support automatic, body-relative Hair A plus red-only rotation. Never pass an address from a tag.</summary>
     public void Start(ushort playerIndex,ulong objectId,HairPoseSolver.Chain[] chains,
-        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null,bool postPhysics=false,HairPoseSolver.HairALiftSettings? parentLift=null,string[]? modelBones=null)
+        HairPoseSolver.Settings settings,Func<bool>? stillValid=null,HairMeshClearance.Sample[]? meshSamples=null,bool postPhysics=false,HairPoseSolver.HairALiftSettings? parentLift=null,string[]? modelBones=null,Func<nint,bool>? remoteActorAllowed=null)
     {
         if(!framework.IsInFrameworkUpdateThread)throw new InvalidOperationException("Start live preview on the framework thread.");
         lock(gate)
         {
             if(disposed)throw new ObjectDisposedException(nameof(HairLivePreview));
             StopCore("Live preview restarted.",true);
+            if(remote&&(playerIndex is <2 or >199||objectId==0||stillValid is null||remoteActorAllowed is null||
+                !postPhysics||meshSamples is not {Length:>=3}||modelBones is not {Length:>0}||
+                !ValidRemoteSettings(settings,parentLift)))
+                throw new InvalidOperationException("Remote hair correction requires a verified synchronized player, mesh samples and automatic body-relative Hair A / head-turn mode.");
             if(chains.Length==0)throw new InvalidDataException("No compatible back-hair chain was detected.");
             var names=chains.SelectMany(c=>c.NamedBones).ToArray();
             if(names.Length is <2 or >MaxTargets||names.Distinct(StringComparer.Ordinal).Count()!=names.Length||
                 chains.Any(c=>c.NamedBones.Length!=c.Anchors.Length))
                 throw new InvalidDataException("The selected live hair plan is ambiguous.");
             this.playerIndex=playerIndex;this.objectId=objectId;this.chains=chains;
-            this.settings=settings;this.stillValid=stillValid;
+            this.settings=settings;this.stillValid=stillValid;this.remoteActorAllowed=remoteActorAllowed;
             try
             {
                 if(stillValid!=null&&!stillValid())throw new InvalidOperationException("Hair or collection changed. Scan again.");
@@ -151,16 +156,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 nextValidation=Environment.TickCount64+1000;
                 usePostPhysics=postPhysics;
                 callbacks=skipped=0;lastPost=Environment.TickCount64;postError=null;
-                if(usePostPhysics){
-                    if(!scanner.TryScanText(PostPhysicsSignature,out var address)||address==0)throw new InvalidOperationException("Post-physics stage is not supported on this game build. Try framework mode instead.");
-                    if(postPhysicsHook is not null)throw new InvalidOperationException("A previous hook could not retire. Restart the plugin before testing again.");
-                    try{postPhysicsHook=new PostPhysicsSession(interop,address,OnPostPhysics);}
-                    catch(Exception){throw new InvalidOperationException("Post-physics hook could not be created. Disable competing posing plugins or use framework mode.");}
-                    status="Waiting for a post-physics callback...";
-                }else status="Live preview active; framework timing is experimental.";
+                status=usePostPhysics?"Waiting for a post-physics callback...":"Live preview active; framework timing is experimental.";
                 running=true;
                 framework.Update+=OnUpdate;
-                if(usePostPhysics)postPhysicsHook!.Enable();
+                if(usePostPhysics)physicsRegistration=dispatcher.Register(playerIndex,remote,OnPostPhysics);
             }
             catch(Exception e)
             {
@@ -170,28 +169,62 @@ internal sealed unsafe class HairLivePreview : IDisposable
         }
     }
 
+    // Remote callers must supply the exact supported bounded settings even though the
+    // versioned IPC payload already validates them. Native sessions never accept arbitrary poses.
+    static bool ValidRemoteSettings(HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings? lift)
+    {
+        static bool Range(float value,float min,float max)=>float.IsFinite(value)&&value>=min&&value<=max;
+        return lift is {Auto:true,BodyRelative:true,Combine:true,RedOnly:true}&&
+            Range(settings.Clearance,.035f,.20f)&&Range(settings.ExtraUpperClearance,0,.20f)&&
+            Range(settings.SmoothingSeconds,0,.50f)&&Range(settings.IdleDeadband,0,.025f)&&
+            Range(lift.Amount,0,.45f)&&Range(lift.ChainStrength,.1f,1f)&&Range(lift.ChainRotation,0,100f);
+    }
+
     // Managed-only update from the UI; the same gate protects each native correction frame.
     // No rebinding, native access, hook changes or pose writes are performed here.
     public void UpdateTuning(HairPoseSolver.Settings requested,HairPoseSolver.HairALiftSettings? parent)
     {
         lock(gate){
             if(!running||disposed)return;
+            if(remote&&(!ValidRemoteSettings(requested,parent)||hairALift is null||
+                parent!.ReverseRed!=hairALift.ReverseRed||parent.SuppressProne!=hairALift.SuppressProne))return;
             settings=HairPoseSolver.Retune(settings,requested);
             if(hairALift is { } current&&parent is not null)hairALift=HairPoseSolver.Retune(current,parent);
         }
     }
 
+    // Reacquire only SDK-managed player identity. A tag never supplies addresses or object IDs.
+    IPlayerCharacter ResolvePlayer()
+    {
+        if(!framework.IsInFrameworkUpdateThread||!client.IsLoggedIn||client.IsGPosing)
+            throw new InvalidOperationException("Live hair preview is only available outside GPose on your visible local character.");
+        var local=objects.LocalPlayer;
+        if(local is null)throw new InvalidOperationException("Local character changed.");
+        if(remote&&(playerIndex is <2 or >199))throw new InvalidOperationException("Remote character changed.");
+        IPlayerCharacter? p=remote?objects[(int)playerIndex] as IPlayerCharacter:local;
+        if(p is null||p.Address==0||p.ObjectIndex!=playerIndex||(ulong)p.GameObjectId!=objectId)
+            throw new InvalidOperationException(remote?"Remote character changed.":"Local character changed.");
+        if(remote&&(p.Address==local.Address||p.GameObjectId==local.GameObjectId||remoteActorAllowed is null||!remoteActorAllowed(p.Address)))
+            throw new InvalidOperationException("Remote character is no longer a verified synchronized player.");
+        return p;
+    }
+
+    // Before each propagated or individual native write, recheck the remote slot, ID, address,
+    // and current PSync membership. Skeleton layouts were also checked by Reacquire this callback.
+    void VerifyRemoteActor()
+    {
+        if(!remote)return;
+        if(identity is not { } expected||ResolvePlayer().Address!=expected.Actor)
+            throw new InvalidOperationException("Remote character changed.");
+    }
+
     // Only reacquired SDK-managed object and skeleton handles, all on the framework thread.
     void Local(out nint actor,out CharacterBase* draw,out GameSkeleton* skeleton,out int count)
     {
-        if(!client.IsLoggedIn||client.IsGPosing)throw new InvalidOperationException("Live hair preview is only available outside GPose on your visible local character.");
-        var p=objects.LocalPlayer;
-        if(p is null||p.Address==0||p.ObjectIndex!=playerIndex||(ulong)p.GameObjectId!=objectId)
-            throw new InvalidOperationException("Local character changed.");
-        actor=p.Address;
+        actor=ResolvePlayer().Address;
         draw=((Character*)actor)->GetCharacterBase();
         if(draw==null||!draw->IsVisible||draw->GetModelType()!=CharacterBase.ModelType.Human)
-            throw new InvalidOperationException("The local human draw object is not visible.");
+            throw new InvalidOperationException(remote?"The remote human draw object is not visible.":"The local human draw object is not visible.");
         skeleton=draw->Skeleton;
         if(skeleton==null||skeleton->PartialSkeletons==null||skeleton->PartialSkeletonCount is <2 or >MaxPartials||
             (nint)skeleton->Owner!=(nint)draw)throw new InvalidOperationException("The active skeleton is not ready.");
@@ -486,27 +519,6 @@ internal sealed unsafe class HairLivePreview : IDisposable
         }
     }
 
-    // The detour owns its immutable hook handle, so stopping a preview never nulls the
-    // original call out from under an already-dispatched callback.
-    sealed class PostPhysicsSession : IDisposable
-    {
-        readonly Hook<PostPhysicsDelegate> hook;
-        readonly Action after;
-        public PostPhysicsSession(IGameInteropProvider interop,nint address,Action after)
-        {
-            this.after=after;
-            hook=interop.HookFromAddress<PostPhysicsDelegate>(address,Detour);
-        }
-        public void Enable()=>hook.Enable();
-        nint Detour(nint arg)
-        {
-            var result=hook.Original(arg); // Exactly once, same argument and return value.
-            after();
-            return result;
-        }
-        public void Dispose(){hook.Disable();hook.Dispose();}
-    }
-
     // No game object access off the known framework thread. Never retire a native hook
     // inside its own detour; failures retire at the next framework update.
     void OnPostPhysics()
@@ -585,6 +597,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         {
             if(!Near(w.Current,w.Desired))
             {
+                VerifyRemoteActor();
                 var dest=hair->AccessBoneModelSpace(w.Index,hkaPose.PropagateOrNot.DontPropagate);
                 if(dest==null||!Near(*dest,w.Current))throw new InvalidOperationException("A hair transform changed during the update.");
                 // Record prior to native assignment so failure cleanup never blindly overwrites.
@@ -604,9 +617,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
 
     static hkQsTransformf WithOffset(hkQsTransformf t,Vector3 offset)
     {t.Translation.X+=offset.X;t.Translation.Y+=offset.Y;t.Translation.Z+=offset.Z;return t;}
-    static void WriteParentPosition(hkaPose* pose,int index,hkQsTransformf current,hkQsTransformf desired)
+    void WriteParentPosition(hkaPose* pose,int index,hkQsTransformf current,hkQsTransformf desired)
     {
         if(Near(current,desired))return;
+        VerifyRemoteActor();
         var dest=pose->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.Propagate);
         if(dest==null||!Near(*dest,current))throw new InvalidOperationException("Hair A transform changed during position update.");
         dest->Translation.X=desired.Translation.X;dest->Translation.Y=desired.Translation.Y;dest->Translation.Z=desired.Translation.Z;
@@ -630,7 +644,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
             var desired=baseline;Quaternion q=HairPoseSolver.ApplyRedAxis(Rotation(baseline),degrees);
             desired.Rotation.X=q.X;desired.Rotation.Y=q.Y;desired.Rotation.Z=q.Z;desired.Rotation.W=q.W;
             if(!Valid(desired)||Math.Abs(Quaternion.Dot(Rotation(desired),Rotation(baseline)))<.63f)throw new InvalidOperationException("Red-axis correction exceeds its rotation bound.");
-            if(!Near(current,desired)){var dest=hair->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.Propagate);if(dest==null||!Near(*dest,current))throw new InvalidOperationException("Custom hair root changed during red-axis update.");owned[name]=new(baseline,desired);dest->Rotation=desired.Rotation;if(!Near(*dest,desired))throw new InvalidOperationException("Red-axis rotation did not persist.");}
+            if(!Near(current,desired)){VerifyRemoteActor();var dest=hair->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.Propagate);if(dest==null||!Near(*dest,current))throw new InvalidOperationException("Custom hair root changed during red-axis update.");owned[name]=new(baseline,desired);dest->Rotation=desired.Rotation;if(!Near(*dest,desired))throw new InvalidOperationException("Red-axis rotation did not persist.");}
             if(Near(baseline,desired))owned.Remove(name);else owned[name]=new(baseline,desired);
         }
         correctedBones=owned.Count;
@@ -740,8 +754,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
     {
         if(running)framework.Update-=OnUpdate;
         running=false;
-        // Dispose only from outside the detour. The field stays valid until disposal has finished.
-        if(postPhysicsHook is { } hook){try{hook.Dispose();postPhysicsHook=null;}catch(Exception e){log.Warning("Post-physics hook cleanup failed ({Type}).",e.GetType().Name);message="Post-physics correction stopped, but hook cleanup failed. Disable and reload XIVKit before restarting.";}}
+        // Only unregister this session; the dispatcher retires its single hook outside the detour.
+        physicsRegistration?.Dispose();physicsRegistration=null;
         usePostPhysics=false;postError=null;
         if(restore&&(owned.Count>0||hairAOwned is not null)&&framework.IsInFrameworkUpdateThread)
         {
@@ -753,6 +767,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                     foreach(var (name,old) in owned)
                     {
                         if(!hairIndices.TryGetValue(name,out int index)||!Near(model[index],old.Written))continue;
+                        VerifyRemoteActor();
                         var dest=hair->AccessBoneModelSpace(index,redRoots.ContainsKey(index)?hkaPose.PropagateOrNot.Propagate:hkaPose.PropagateOrNot.DontPropagate);
                         if(dest!=null&&Near(*dest,old.Written))WriteTransform(dest,old.Original);
                     }
@@ -762,7 +777,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
         }
         smoothedLift=null;smoothedRed=null;motionTick=0;
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
-        chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
+        chains=[];envelopes=null;stillValid=null;remoteActorAllowed=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
     }
 
     public void Dispose()

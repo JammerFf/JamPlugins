@@ -18,7 +18,7 @@ class HairPoseTests
  static void Main(){
  var defaults=new HairPreferences().Normalized();
  Check(defaults.PostPhysics&&defaults.HairA&&defaults.Lift!.Auto&&defaults.Lift.BodyRelative&&defaults.Lift.Combine&&defaults.Lift.RedOnly&&defaults.Lift.SuppressProne,"Recommended live mode defaults enabled but no automatic run flag");
- var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
+ var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
  var json=System.Text.Json.JsonSerializer.Serialize(configured);
  var restored=System.Text.Json.JsonSerializer.Deserialize<HairPreferences>(json)!.Normalized();
  Check(restored==configured,"Saved control settings round-trip including disabled modes and slider values");
@@ -26,19 +26,28 @@ class HairPoseTests
  var unsafeSaved=configured with{Pose=configured.Pose! with{Clearance=2,MaxChildTranslation=2,Strength=float.NaN},Lift=configured.Lift! with{Amount=-3,ChainRotation=400}};
  var safeSaved=unsafeSaved.Normalized();
  Check(safeSaved.Pose!.Clearance==.20f&&safeSaved.Pose.MaxChildTranslation==.40f&&safeSaved.Pose.Strength==defaults.Pose!.Strength&&safeSaved.Lift!.Amount==0&&safeSaved.Lift.ChainRotation==100,"Saved numeric settings are bounded and non-finite settings restored safely");
- Check(!json.Contains("Running")&&!json.Contains("ObjectId")&&!defaults.AllowShared,"No automatic preview or actor; shared permission defaults off");
+ Check(!json.Contains("Running")&&!json.Contains("ObjectId")&&!defaults.LiveEnabled,"No automatic preview or actor; live correction defaults off");
  Check(defaults.Pose!.Clearance==.074f&&defaults.Pose.ExtraUpperClearance==.020f&&defaults.Lift!.Amount==.20f&&defaults.Lift.ChainStrength==1f&&defaults.Lift.ChainMove==.048f&&defaults.Lift.ChainRotation==100f,"Recommended values match confirmed slider preset");
  var cfgFile=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"XIVKit-HairPreferences-"+System.Guid.NewGuid().ToString("N")+".json");
  try{
      Check(HairPreferences.Read(cfgFile)==null,"Missing preference file uses defaults");
      System.IO.File.WriteAllText(cfgFile,"{\"AllowShared\":true}");
      var personal=HairPreferences.Read(cfgFile)!;
-     Check(personal.AllowShared&&personal.Lift==defaults.Lift&&personal.Pose==defaults.Pose,"Local shared permission seed loads exact defaults");
-     var personalized=configured with{AllowShared=true};personalized.Write(cfgFile);
+     Check(!personal.LiveEnabled&&personal.Lift==defaults.Lift&&personal.Pose==defaults.Pose,"Legacy shared permission is ignored and does not start correction");
+     var personalized=configured with{LiveEnabled=true};personalized.Write(cfgFile);
      Check(HairPreferences.Read(cfgFile)==personalized,"Local preference file atomically round-trips all changed controls");
-     (personalized with{AllowShared=false}).Write(cfgFile);
-     Check(HairPreferences.Read(cfgFile)!.AllowShared==false,"Unchecking shared permission persists revocation");
+     (personalized with{LiveEnabled=false}).Write(cfgFile);
+     Check(HairPreferences.Read(cfgFile)!.LiveEnabled==false,"Unchecking live correction persists across restarts");
  }finally{if(System.IO.File.Exists(cfgFile))System.IO.File.Delete(cfgFile);}
+ var gate=new HairAutoGate<string>();
+ Check(!gate.CanAttempt("hair A",0)&&!gate.CanAttempt("hair A",500)&&gate.CanAttempt("hair A",750),"Auto enable waits for stable resource identity");
+ gate.Failed(true,800);Check(!gate.CanAttempt("hair A",1000)&&gate.CanAttempt("hair A",2750),"Transient failure retries only after cooldown");
+ gate.Failed(false,2800);Check(!gate.CanAttempt("hair A",10000),"Unsafe native failure blocks automatic retries of same appearance");
+ Check(!gate.CanAttempt("hair B",10000)&&gate.CanAttempt("hair B",10750),"Changed resource identity re-arms auto correction");
+ gate.Failed(true,11000);Check(gate.CanAttempt("hair B",13000)&&gate.CanAttempt("hair B",15000)&&!gate.CanAttempt("hair B",20000),"Automatic attempts for the same unstable appearance are bounded");
+ gate.Stable();Check(gate.CanAttempt("hair B",21000),"A stable live session permits later safe redraw recovery");
+ gate.Reset();Check(!gate.CanAttempt("hair B",22000)&&gate.CanAttempt("hair B",22750),"Explicit retry or toggle re-arms after fresh stabilization");
+ Check(HairAutoGate<string>.IsTransient("Character skeleton changed. Restart live preview.")&&!HairAutoGate<string>.IsTransient("Hair A translation did not persist at this update stage."),"Retry only lifecycle errors, never unsafe native writes");
  var beforeMotion=new Vector3(0,0,-.10f);var outward=new Vector3(0,0,-.18f);
  Check(HairMotionFilter.Offset(beforeMotion,beforeMotion+new Vector3(.003f,0,0),.016f,.16f,.008f,.2f)==beforeMotion,"Position dead zone ignores minor idle sway");
  Check(HairMotionFilter.Angle(0,1.1f,.016f,.16f,1.6f,100)==0,"Angle dead zone ignores minor head sway");

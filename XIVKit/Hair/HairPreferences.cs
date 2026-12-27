@@ -2,7 +2,7 @@ using System.Text.Json;
 
 namespace JTweaks.Hair;
 
-/// <summary>Local saved controls only; never persists a running session, actor, resource or native pointers. Shared-collection permission is an explicit local opt-in.</summary>
+/// <summary>Local saved controls only; never persists a running session, actor, resource or native pointers. The user's requested enable state is persistent, not an actual running session.</summary>
 public sealed record HairPreferences
 {
     public HairPoseSolver.Settings? Pose { get; init; } = new(Clearance:.074f,ExtraUpperClearance:.020f);
@@ -11,7 +11,8 @@ public sealed record HairPreferences
     public bool HairA { get; init; } = true;
     public bool Mesh { get; init; }
     public bool FollowBack { get; init; }
-    public bool AllowShared { get; init; }
+    public bool LiveEnabled { get; init; }
+    public bool SyncViaPlayerSync { get; init; } = true;
 
     internal static HairPreferences? Read(string path)
     {

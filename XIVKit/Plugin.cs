@@ -106,6 +106,7 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.ActivePluginsChanged += OnOverlayPluginsChanged;
         RegisterOverlayCommand();
         chat.ChatMessage += OnRoomMatesTell;
+        try{hairWindow=createHairWindow();}catch(Exception e){log.Warning("Hair correction initialization failed ({Type}).",e.GetType().Name);}
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
         pluginInterface.UiBuilder.OpenConfigUi += OpenKit;
@@ -447,7 +448,6 @@ public sealed class Plugin : IDalamudPlugin
 
     private void OpenHair()
     {
-        if (!configuration.HairCollisionEnabled) { Print("Enable Hair Collision (prototype) in /xivkit first."); return; }
         try { (hairWindow ??= createHairWindow()).Toggle(); }
         catch (Exception ex) { log.Warning("Hair Collision unavailable ({Type}).", ex.GetType().Name); Print("Could not open Hair Collision."); }
     }
@@ -608,22 +608,11 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.EndDisabled();
         DrawFeatureDescription("Match face and body neck textures, preview and save a local PMP. Requires Penumbra. (/xivkit seam)");
         ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
-        bool hairEnabled = configuration.HairCollisionEnabled;
-        ImGui.BeginDisabled(hairWindow?.Busy == true);
-        if (ImGui.Checkbox("Hair Collision (prototype)", ref hairEnabled))
-        {
-            if (hairEnabled || hairWindow is null || hairWindow.TryClose())
-            {
-                configuration.HairCollisionEnabled = hairEnabled;
-                if (!hairEnabled) { hairWindow?.Dispose(); hairWindow = null; }
-                SaveSettings();
-            }
-        }
-        ImGui.EndDisabled(); ImGui.SameLine();
-        ImGui.BeginDisabled(!configuration.HairCollisionEnabled);
-        if (ImGui.Button("Open##HairCollision")) OpenHair();
-        ImGui.EndDisabled();
-        DrawFeatureDescription("Preview experimental torso collision for rigged hair, then export a local PMP. Requires Penumbra. (/xivkit hair)");
+        if(hairWindow is not null)hairWindow.DrawLiveToggle("Live hair correction");
+        else ImGui.TextDisabled("Live hair correction unavailable.");
+        ImGui.SameLine();
+        if (ImGui.Button("Configure##HairCollision")) OpenHair();
+        DrawFeatureDescription("Automatically correct compatible back hair. Keeps running when the window closes. (/xivkit hair)");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -685,7 +674,7 @@ public sealed class Plugin : IDalamudPlugin
         zoneQuantity.Draw();
         if (configuration.PoseToolEnabled) poseWindow?.Draw();
         if (configuration.SeamFixEnabled) seamWindow?.Draw();
-        if (configuration.HairCollisionEnabled) hairWindow?.Draw();
+        hairWindow?.Draw();
         if (configuration.OverlayToolEnabled && overlayWindow is not null)
         {
             if (standaloneOverlayLoaded)

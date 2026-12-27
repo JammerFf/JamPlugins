@@ -1,0 +1,120 @@
+using JTweaks.Hair;
+using Dalamud.Hooking;
+using Dalamud.Plugin.Services;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Dalamud.Hooking
+{
+    internal sealed class Hook<T>(T detour, T original, Action enable, Action disable, Action dispose) where T:Delegate
+    {
+        public T Original=>original;
+        public T Detour=>detour;
+        public void Enable()=>enable();
+        public void Disable()=>disable();
+        public void Dispose()=>dispose();
+    }
+}
+namespace Dalamud.Plugin.Services
+{
+    internal sealed class IFramework
+    {
+        readonly int owner=Environment.CurrentManagedThreadId;
+        public bool IsInFrameworkUpdateThread=>Environment.CurrentManagedThreadId==owner;
+        public event Action<IFramework>? Update;
+        public void Tick()=>Update?.Invoke(this);
+    }
+    internal sealed class IPluginLog
+    {
+        public int Warnings;
+        public void Warning(string msg,params object[] args)=>Warnings++;
+    }
+    internal sealed class ISigScanner
+    {
+        public int Calls;
+        public bool TryScanText(string signature,out nint address){Calls++;address=123;return true;}
+    }
+    internal sealed class IGameInteropProvider
+    {
+        public int Created,Enabled,Disabled,Disposed,OriginalCalls;
+        public bool FailDisable;
+        public Action? OnOriginal;
+        Delegate? detour;
+        public nint Invoke(nint arg)=>(nint)detour!.DynamicInvoke(arg)!;
+        public Hook<T> HookFromAddress<T>(nint address,T callback) where T:Delegate
+        {
+            Created++;detour=callback;
+            nint Original(nint arg){Interlocked.Increment(ref OriginalCalls);OnOriginal?.Invoke();return arg+100;}
+            var original=(T)Delegate.CreateDelegate(typeof(T),((Func<nint,nint>)Original).Target,((Func<nint,nint>)Original).Method);
+            return new Hook<T>(callback,original,()=>Enabled++,()=>{Disabled++;if(FailDisable)throw new Exception();},()=>Disposed++);
+        }
+    }
+}
+
+internal static class Tests
+{
+    static int checks;
+    static void Check(bool yes,string what){if(!yes)throw new Exception(what);checks++;}
+    static void Reject(Action action,string what)
+    {
+        bool rejected=false;try{action();}catch(InvalidOperationException){rejected=true;}
+        Check(rejected,what);
+    }
+    static void Main()
+    {
+        var framework=new IFramework();var log=new IPluginLog();var scanner=new ISigScanner();var interop=new IGameInteropProvider();
+        using var dispatcher=new HairPhysicsDispatcher(framework,log,scanner,interop);
+        var calls=new int[5];var writes=new int[5];
+        IDisposable Bind(ushort index,int i,bool remote)
+            =>dispatcher.Register(index,remote,()=>{calls[i]++;if(framework.IsInFrameworkUpdateThread)writes[i]++;});
+        var local=Bind(0,0,false);
+        var remotes=Enumerable.Range(0,4).Select(i=>Bind((ushort)(i+2),i+1,true)).ToArray();
+        Check(scanner.Calls==1&&interop.Created==1&&interop.Enabled==1,"one hook for local + four remotes");
+        Reject(()=>Bind(0,0,false),"duplicate local slot");
+        Reject(()=>Bind(1,0,false),"second local");
+        Reject(()=>Bind(2,1,true),"duplicate remote");
+        Reject(()=>Bind(6,1,true),"remote capacity");
+        Check(interop.Invoke(5)==105&&interop.OriginalCalls==1,"one original call, argument and result preserved");
+        Check(calls.All(x=>x==1)&&writes.All(x=>x==1),"all sessions called on framework");
+        // Dispatcher dispatches even on an off-thread invocation; HairLivePreview guards its callback.
+        // This fake callback mirrors that guard; no native game or native writes are performed.
+        Task.Run(()=>Check(interop.Invoke(9)==109,"off-thread result")).GetAwaiter().GetResult();
+        Check(interop.OriginalCalls==2&&calls.All(x=>x==2),"off-thread original once and callbacks dispatched");
+        Check(writes.All(x=>x==1),"guarded session callbacks do not write off-thread");
+        Task.Run(()=>Reject(()=>Bind(7,1,true),"register off framework")).GetAwaiter().GetResult();
+        local.Dispose();framework.Tick();
+        Check(interop.Disabled==0&&interop.Disposed==0,"local detach preserves remote hook");
+        interop.Invoke(0);
+        Check(calls[0]==2&&calls.Skip(1).All(x=>x==3),"detached local does not fire");
+        remotes[0].Dispose();remotes[0].Dispose();
+        Reject(()=>Bind(1,0,true),"remote index too low");
+        Reject(()=>Bind(200,0,true),"remote index too high");
+        var replacement=Bind(6,0,true);
+        Check(interop.Created==1,"capacity reuses existing hook");
+        foreach(var remote in remotes)remote.Dispose();replacement.Dispose();
+        Check(interop.Disabled==0&&interop.Disposed==0,"detach does not retire inline");
+        framework.Tick();
+        Check(interop.Disabled==1&&interop.Disposed==1,"last lease retires on framework update");
+        using var last=Bind(8,0,true);
+        Check(interop.Created==2&&interop.Enabled==2,"restarts with one new hook after retirement");
+        var entered=new ManualResetEventSlim();var release=new ManualResetEventSlim();
+        interop.OnOriginal=()=>{entered.Set();release.Wait();};
+        var pending=Task.Run(()=>interop.Invoke(4));Check(entered.Wait(2000),"in-flight original entered");
+        last.Dispose();framework.Tick();
+        Check(interop.Disabled==2&&interop.Disposed==1,"retire disables but does not dispose in-flight hook");
+        Reject(()=>Bind(9,1,true),"cannot register while hook draining");
+        release.Set();Check(pending.GetAwaiter().GetResult()==104,"original finished unchanged");interop.OnOriginal=null;
+        framework.Tick();Check(interop.Disposed==2,"hook retires after invocation drains");
+        var a=Bind(0,0,false);var b=Bind(2,1,true);
+        dispatcher.Dispose();
+        Check(interop.Disabled==3&&interop.Disposed==3,"dispatcher dispose disables and disposes native hook");
+        a.Dispose();b.Dispose();framework.Tick();dispatcher.Dispose();
+        Check(interop.Disabled==3&&interop.Disposed==3,"dispose and detached leases idempotent");
+        var failingInterop=new IGameInteropProvider();using var failed=new HairPhysicsDispatcher(framework,log,scanner,failingInterop);
+        var failLease=failed.Register(0,false,()=>{});
+        failingInterop.FailDisable=true;failLease.Dispose();framework.Tick();
+        Reject(()=>failed.Register(2,true,()=>{}),"cleanup failure fails closed");
+        Check(failingInterop.Created==1&&failingInterop.Disposed==0,"failure never creates duplicate hook");
+        Console.WriteLine($"Hair dispatcher tests passed: {checks}");
+    }
+}

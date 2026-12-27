@@ -1,0 +1,163 @@
+using JTweaks.Hair;
+using System.Text.Json;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
+
+// Minimal fake IPC framework: this tests the real transport without needing Dalamud,
+// native code, actual plugins, network, player data, or any running game.
+namespace Dalamud.Plugin.Ipc
+{
+    internal sealed class ICallGateSubscriber<R>(Func<R> invoke) { public R InvokeFunc()=>invoke(); }
+    internal sealed class ICallGateSubscriber<A,B,R>(Func<A,B,R>? invoke=null,Action<A,B>? action=null)
+    {
+        public R InvokeFunc(A a,B b)=>invoke!(a,b);
+        public void InvokeAction(A a,B b)=>action!(a,b);
+    }
+    internal sealed class ICallGateSubscriber<A,B,C,R>(Action<A,B,C>? action=null)
+    {
+        public event Action<A,B,C>? Changed;
+        public void InvokeAction(A a,B b,C c)=>action!(a,b,c);
+        public void Subscribe(Action<A,B,C> listener)=>Changed+=listener;
+        public void Unsubscribe(Action<A,B,C> listener)=>Changed-=listener;
+        public void Emit(A a,B b,C c)=>Changed?.Invoke(a,b,c);
+    }
+}
+namespace Dalamud.Plugin.Services
+{
+    internal sealed class IFramework
+    {
+        public bool IsInFrameworkUpdateThread {get;set;}=true;
+        public System.Threading.Tasks.Task RunOnFrameworkThread(Action action){action();return System.Threading.Tasks.Task.CompletedTask;}
+    }
+}
+namespace Dalamud.Plugin
+{
+    internal sealed record PluginState(string InternalName,bool IsLoaded=true);
+    internal sealed class IDalamudPluginInterface
+    {
+        public List<PluginState> InstalledPlugins {get;set;}=[new("MareSempiterne")];
+        public (int,int) Version=(2,4);
+        public bool PlayerSyncIpc=true;
+        public int Writes,Removals,Reads;
+        public Dictionary<int,string> Tags=[];
+        public List<nint> Addresses=[0,12,12,13];
+        public ICallGateSubscriber<int,string,string?,object?> Events=new();
+        public ICallGateSubscriber<R> GetIpcSubscriber<R>(string name)=>name switch{
+            "SimpleHeels.ApiVersion"=>(ICallGateSubscriber<R>)(object)new ICallGateSubscriber<(int,int)>(()=>Version),
+            "PlayerSync.GetHandledAddresses"=>(ICallGateSubscriber<R>)(object)new ICallGateSubscriber<List<nint>>(
+                ()=>PlayerSyncIpc?Addresses:throw new InvalidOperationException()),
+            _=>throw new NotSupportedException()
+        };
+        public ICallGateSubscriber<A,B,R> GetIpcSubscriber<A,B,R>(string name)=>name switch{
+            "SimpleHeels.GetTag"=>(ICallGateSubscriber<A,B,R>)(object)new ICallGateSubscriber<int,string,string?>(
+                (i,tag)=>{if(tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Reads;return Tags.GetValueOrDefault(i);}),
+            "SimpleHeels.RemoveTag"=>(ICallGateSubscriber<A,B,R>)(object)new ICallGateSubscriber<int,string,object?>(
+                action:(i,tag)=>{if(i!=0||tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Removals;Tags.Remove(i);}),
+            _=>throw new NotSupportedException()
+        };
+        public ICallGateSubscriber<A,B,C,R> GetIpcSubscriber<A,B,C,R>(string name)=>name switch{
+            "SimpleHeels.SetTag"=>(ICallGateSubscriber<A,B,C,R>)(object)new ICallGateSubscriber<int,string,string,object?>(
+                (i,tag,value)=>{if(i!=0||tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Writes;Tags[i]=value;}),
+            "SimpleHeels.TagChanged"=>(ICallGateSubscriber<A,B,C,R>)(object)Events,
+            _=>throw new NotSupportedException()
+        };
+    }
+}
+
+internal static class HairSyncTests
+{
+    static int checks;
+    static void Check(bool condition,string name)
+    { if(!condition)throw new Exception("FAIL: "+name);++checks;Console.WriteLine("OK "+name); }
+    static void Reject(string value,string name)=>Check(!HairSyncPayload.TryDecode(value,out _),name);
+
+    static int Main()
+    {
+        string model=new('A',64),phyb=new('B',64);
+        var settings=new HairPoseSolver.Settings(Clearance:.074f,ExtraUpperClearance:.020f,SmoothingSeconds:.16f,IdleDeadband:.008f);
+        var lift=new HairPoseSolver.HairALiftSettings(Amount:.2f,Auto:true,BodyRelative:true,Combine:true,ChainStrength:1,
+            ChainRotation:100,RedOnly:true,ReverseRed:true,SuppressProne:false);
+        Check(HairSyncPayload.TryCreate(model,phyb,settings,lift,out var a)&&a is not null,"construct valid recipe");
+        string encoded=a!.Encode();
+        Check(encoded.Length<=HairSyncPayload.MaxLength&&!encoded.Contains("j_ex_")&&!encoded.Contains("Path")&&!encoded.Contains("Address"),"compact recipe only");
+        Check(HairSyncPayload.TryDecode(encoded,out var decoded)&&decoded==a,"canonical round trip");
+        Check(decoded!.ModelHash==model&&decoded.HairHash==phyb&&decoded.Lift.ReverseRed&&!decoded.Lift.SuppressProne&&
+            decoded.Settings.Clearance==.074f&&decoded.Settings.SmoothingSeconds==.16f&&decoded.Lift.ChainRotation==100,"all effective preferences survive");
+        Check(HairSyncPayload.TryCreate(model,phyb,settings with{MaxRootTranslation=.21f,Strength=.9f},
+            lift with{ChainMove=.2f},out var ignored)&&ignored==a,"unused legacy modes and controls not shared");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings,lift with{Auto=false},out _),"manual lift not synced");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings,lift with{RedOnly=false},out _),"full-chain correction not synced");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings,lift with{Combine=false},out _),"other modes not synced");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings,lift with{BodyRelative=false},out _),"fixed-direction lift not synced");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings with{Clearance=float.NaN},lift,out _),"nonfinite input rejected");
+        Check(!HairSyncPayload.TryCreate(model,phyb,settings,lift with{ChainRotation=101},out _),"oversize rotation rejected");
+        Check(!HairSyncPayload.TryCreate("C:\temp\file",phyb,settings,lift,out _),"paths rejected");
+        Check(!HairSyncPayload.TryCreate(model.ToLowerInvariant(),phyb,settings,lift,out _),"noncanonical hashes rejected");
+        Reject(encoded.Replace("\"v\":1","\"v\":2"),"future version rejected");
+        Reject(encoded.Replace("\"v\":1","\"v\":\"1\""),"wrong JSON types rejected");
+        Reject(encoded.Replace("\"p\":false","\"p\":false,\"ActorId\":123"),"unknown fields rejected");
+        Reject(encoded.Replace("\"p\":false","\"p\":false,\"p\":true"),"duplicate fields rejected");
+        Reject(encoded.Replace(",\"p\":false",""),"missing fields rejected");
+        Reject(encoded.Replace("\"r\":100","\"r\":100.1"),"remote rotation out of bounds rejected");
+        Reject(encoded.Replace("\"c\":0.074","\"c\":1e100"),"extreme remote numeric rejected");
+        Reject(encoded.Replace("\"x\":true","\"x\":[]"),"nested value rejected");
+        Reject(new string(' ',HairSyncPayload.MaxLength+1),"oversized payload rejected");
+        Reject("{not json","malformed JSON rejected");
+
+        var pi=new IDalamudPluginInterface();
+        var fw=new IFramework();
+        long clock=10000;
+        using var transport=new HairSyncTransport(pi,fw,()=>clock);
+        Check(transport.Available,"both supported IPC providers required");
+        Check(transport.ManagedAddresses().SequenceEqual(new nint[]{12,13}),"managed address set deduplicated and filtered");
+        fw.IsInFrameworkUpdateThread=false;
+        transport.Tick(a);
+        Check(pi.Writes==0&&!transport.TryRead(2,out _)&&transport.ManagedAddresses().Count==0,"no IPC calls from non-framework thread");
+        fw.IsInFrameworkUpdateThread=true;
+        transport.Tick(a);clock+=749;transport.Tick(a);
+        Check(pi.Writes==0,"initial publish debounced");
+        clock++;transport.Tick(a);
+        Check(pi.Writes==1&&pi.Tags[0]==encoded,"only local recipe published after debounce");
+        clock+=10000;transport.Tick(a);
+        Check(pi.Writes==1,"unchanged recipe never resent");
+        Check(HairSyncPayload.TryCreate(model,phyb,settings with{Clearance=.080f},lift,out var b),"second recipe valid");
+        transport.Tick(b);clock+=500;transport.Tick(a);
+        Check(pi.Writes==1,"transient slider edits not transmitted");
+        clock+=800;transport.Tick(b);clock+=750;transport.Tick(b);
+        Check(pi.Writes==2&&pi.Tags[0]==b!.Encode(),"stable changed recipe published");
+        transport.Tick(null);
+        Check(pi.Removals==1&&!pi.Tags.ContainsKey(0),"stop clears tag immediately");
+        transport.Tick(null);clock+=2000;transport.Tick(null);
+        Check(pi.Removals==1,"stopped transport avoids redundant removal");
+        pi.Tags[2]=encoded;
+        pi.Events.Emit(0,HairSyncTransport.TagName,encoded);
+        pi.Events.Emit(2,"LivePose_v2",encoded);
+        pi.Events.Emit(2,HairSyncTransport.TagName,encoded);
+        pi.Events.Emit(2,HairSyncTransport.TagName,null);
+        Check(transport.DrainChanged().SequenceEqual(new ushort[]{2})&&transport.DrainChanged().Length==0,"only own remote notifications queued and deduplicated");
+        Check(transport.TryRead(2,out var remote)&&remote==a,"remote tag read validates recipe");
+        pi.Tags[2]="invalid";
+        Check(transport.TryRead(2,out remote)&&remote is null,"malformed remote recipe treated as absent");
+        for(int i=2;i<200;i++)pi.Events.Emit(i,HairSyncTransport.TagName,encoded);
+        Check(transport.DrainChanged().Length==64,"incoming queue is bounded");
+        for(int i=0;i<30;i++)Check(transport.TryRead(2,out _),"within read budget");
+        Check(!transport.TryRead(2,out _),"IPC read rate limited");
+        clock+=1001;
+        Check(transport.TryRead(2,out _),"read budget recovers");
+        transport.Tick(a);clock+=750;transport.Tick(a);
+        Check(pi.Tags.ContainsKey(0),"republish after enable");
+        pi.PlayerSyncIpc=false;clock+=2000;transport.Tick(a);
+        Check(!transport.Available&&!pi.Tags.ContainsKey(0),"PlayerSync unavailable prevents sharing and clears existing tag");
+        pi.PlayerSyncIpc=true;pi.InstalledPlugins=[];clock+=2000;transport.Tick(a);
+        Check(!transport.Available,"unrelated sync provider alone not accepted");
+        pi.InstalledPlugins=[new("MareSempiterne")];pi.Version=(2,3);clock+=2000;transport.Tick(a);
+        Check(!transport.Available,"unsupported Heels API minor rejected");
+        pi.Version=(2,4);clock+=2000;transport.Tick(a);clock+=750;transport.Tick(a);
+        Check(pi.Tags.ContainsKey(0),"available supported sink resumes sharing");
+        transport.Dispose();
+        Check(!pi.Tags.ContainsKey(0),"dispose clears own tag");
+        Console.WriteLine($"Hair sync transport: {checks} checks passed.");
+        return 0;
+    }
+}
