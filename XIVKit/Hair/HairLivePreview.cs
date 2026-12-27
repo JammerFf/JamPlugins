@@ -468,8 +468,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
             if(correction.TryGetValue(name,out var c))
             {
                 if(!Finite(c.Position)||!Finite(c.Rotation)||c.Rotation.LengthSquared() is <.99f or >1.01f||
-                    Vector3.Distance(c.Position,Position(from))>.26f||
-                    Math.Abs(Quaternion.Dot(c.Rotation,Rotation(from)))<.70f)
+                    Vector3.Distance(c.Position,Position(from))>(settings.BackHug?.405f:.26f)||
+                    Math.Abs(Quaternion.Dot(c.Rotation,Rotation(from)))<(settings.BackHug?.63f:.70f))
                     throw new InvalidDataException("A live hair correction exceeded its safe pose bounds.");
                 desired.Translation.X=c.Position.X;desired.Translation.Y=c.Position.Y;desired.Translation.Z=c.Position.Z;
                 var q=Quaternion.Normalize(c.Rotation);

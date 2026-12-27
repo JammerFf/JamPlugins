@@ -17,7 +17,7 @@ public static class HairPoseSolver
     public sealed record Chain(string[] NamedBones, Anchor?[] Anchors);
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
-        bool Rotate=true, bool FollowAnchors=true);
+        bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f);
     public readonly record struct Correction(string Name, Vector3 Position, Quaternion Rotation);
     private readonly record struct Segment(Vector3 A, Vector3 B, float Radius);
     private readonly record struct Body(Vector3 Up, Vector3 Back, Vector3 Lateral, Segment[] Segments);
@@ -111,16 +111,70 @@ public static class HairPoseSolver
         }
         return push;
     }
-    private static Quaternion CorrectRotation(Quaternion original,Vector3 from,Vector3 to,float maxAngle)
+    // Lower hair aims along the *posed* spine instead of only escaping penetration.
+    // Use the nearest longitudinal segment, retaining a bounded lateral lane for each chain.
+    private static bool BackSurface(Body body,Vector3 desired,Vector3 parent,float span,out Vector3 surface)
+    {
+        surface=default;
+        if(span is <.008f or >.8f)return false;
+        float parentHeight=Vector3.Dot(parent,body.Up);
+        float wantedHeight=Vector3.Dot(desired,body.Up);
+        // Force a downward progression even if the native chain is sideways or folded upward.
+        float height=Math.Clamp(wantedHeight,parentHeight-span*1.12f,parentHeight-span*.70f);
+        float best=float.PositiveInfinity;
+        Segment selected=default;float selectedT=0;
+        foreach(var s in body.Segments){
+            float low=Vector3.Dot(s.A,body.Up),high=Vector3.Dot(s.B,body.Up),range=high-low;
+            if(range<.015f)continue;
+            float t=(height-low)/range;
+            float error=MathF.Abs(height-Math.Clamp(height,low,high));
+            if(error<best){best=error;selected=s;selectedT=t;}
+        }
+        if(best>.28f||!Normalize(selected.B-selected.A,out var axis)||!Normalize(Reject(body.Back,axis),out var posterior)||!Normalize(Vector3.Cross(axis,posterior),out var side))return false;
+        // Extend the terminal lower-back direction for long hair, never invent a distant body target.
+        Vector3 center=Vector3.Lerp(selected.A,selected.B,Math.Clamp(selectedT,0,1));
+        center+=axis*Math.Clamp((selectedT-Math.Clamp(selectedT,0,1))*Vector3.Distance(selected.A,selected.B),-.25f,.10f);
+        float lateral=Math.Clamp(Vector3.Dot(desired-center,side),-selected.Radius*.8f,selected.Radius*.8f);
+        float depth=MathF.Sqrt(Math.Max(0,selected.Radius*selected.Radius-lateral*lateral));
+        surface=center+side*lateral+posterior*(depth+.005f);
+        return Finite(surface);
+    }
+    private static Quaternion CorrectRotation(Quaternion original,Vector3 from,Vector3 to,float maxAngle,Vector3 preferredAxis=default)
     {
         if(maxAngle<=0||!Normalize(from,out var f)||!Normalize(to,out var t))return original;
         float dot=Math.Clamp(Vector3.Dot(f,t),-1f,1f);float angle=MathF.Acos(dot);
         if(angle<.0001f)return original;
         Vector3 axis=Vector3.Cross(f,t);
-        // For 180 degree reversals do not choose an arbitrary roll axis on an attached root.
-        if(!Normalize(axis,out axis))return original;
+        // For a 180 degree reversal, only the lower-chain drape mode supplies a verified torso-relative axis.
+        if(!Normalize(axis,out axis)&&!Normalize(Reject(preferredAxis,f),out axis))return original;
         var result=Quaternion.Normalize(Quaternion.CreateFromAxisAngle(axis,Math.Min(angle,maxAngle))*original);
         return RotationValid(result)?result:original;
+    }
+
+    private static Vector3 DownBackTangent(Body body,Vector3 point)
+    {
+        float height=Vector3.Dot(point,body.Up),best=float.PositiveInfinity;Vector3 direction=-body.Up;
+        foreach(var s in body.Segments){
+            float low=Vector3.Dot(s.A,body.Up),high=Vector3.Dot(s.B,body.Up);
+            if(high-low<.015f||!Normalize(s.A-s.B,out var down))continue;
+            float error=MathF.Abs(height-Math.Clamp(height,low,high));
+            if(error<best){best=error;direction=down;}
+        }
+        return direction;
+    }
+    private static Quaternion AimRotation(PoseFrame[] current,Vector3[] target,int i,Settings settings,Body body)
+    {
+        var q=current[i].Rotation;if(!settings.Rotate)return q;
+        int last=current.Length-1,prev=i==last?i-1:i,next=i==last?i:i+1;
+        Vector3 from=current[next].Position-current[prev].Position,to=target[next]-target[prev];
+        if(settings.BackHug&&i>0&&Normalize(to,out var segment)){
+            // The tip must follow the actual back slope, even if the limited target positions still lag behind.
+            float alignment=settings.DrapeStrength*(i==last?.85f:.55f);
+            var tangent=DownBackTangent(body,target[i]);
+            to=Vector3.Lerp(segment,tangent,alignment);
+        }
+        float angle=(i==0?Math.Min(settings.MaxRotationDegrees,60f)*.65f:settings.MaxRotationDegrees)*MathF.PI/180f*settings.Strength;
+        return CorrectRotation(q,from,to,angle,settings.BackHug&&i>0?body.Lateral:Vector3.Zero);
     }
 
     public static Correction[] Solve(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
@@ -129,9 +183,12 @@ public static class HairPoseSolver
         if(frames is null||chains is null||settings is null||frames.Count>8192||chains.Count>16||
             !Finite(settings.Strength)||settings.Strength is <0 or >1||!Finite(settings.Clearance)||settings.Clearance is <.035f or >.25f||
             !Finite(settings.MaxRootTranslation)||settings.MaxRootTranslation is <0 or >.12f||
-            !Finite(settings.MaxChildTranslation)||settings.MaxChildTranslation is <0 or >.25f||
-            !Finite(settings.MaxRotationDegrees)||settings.MaxRotationDegrees is <0 or >60f||settings.Strength==0||
+            !Finite(settings.MaxChildTranslation)||settings.MaxChildTranslation<0||settings.MaxChildTranslation>(settings.BackHug?.40f:.25f)||
+            !Finite(settings.DrapeClearance)||settings.DrapeClearance is <.035f or >.20f||!Finite(settings.DrapeStrength)||settings.DrapeStrength is <0 or >1||
+            !Finite(settings.MaxRotationDegrees)||settings.MaxRotationDegrees<0||settings.MaxRotationDegrees>(settings.BackHug?100f:60f)||settings.Strength==0||
             !TryBody(frames,chains,settings.Clearance,out var body))return [];
+        Body drapeBody=body;
+        if(settings.BackHug&&!TryBody(frames,chains,settings.DrapeClearance,out drapeBody))return [];
         var results=new List<Correction>();var used=new HashSet<string>(StringComparer.Ordinal);
         foreach(var c in chains){
             if(c is null||c.NamedBones is null||c.Anchors is null||c.NamedBones.Length is <2 or >32||c.Anchors.Length!=c.NamedBones.Length)continue;
@@ -165,28 +222,33 @@ public static class HairPoseSolver
             for(int i=0;i<n;i++){
                 float max=i==0?settings.MaxRootTranslation:settings.MaxChildTranslation;
                 target[i]=current[i].Position+Limit(rawDelta[i],max);
+                if(i>0&&settings.BackHug){
+                    var original=current[i];float span=Vector3.Distance(current[i-1].Position,original.Position);
+                    // Project the unbounded anchor/escape target to a near-surface lane and down the back.
+                    if(BackSurface(drapeBody,original.Position+rawDelta[i],target[i-1],span,out var surface)){
+                        var samples=envelopes is not null&&envelopes.TryGetValue(c.NamedBones[i],out var offset)?offset:null;
+                        surface+=ClearancePush(drapeBody,surface,original.Rotation,original.Scale,samples);
+                        var hug=Vector3.Lerp(target[i],surface,settings.DrapeStrength*settings.Strength);
+                        target[i]=original.Position+Limit(hug-original.Position,max);
+                    }
+                }
                 // Preserve a reasonable span between bones, but allow translation (rather than
                 // fixed-length rotation alone). Clamp only if the corrected segment would stretch
                 // excessively; the maximum displacement still overrides that correction.
                 if(i>0){float originalLength=Vector3.Distance(current[i-1].Position,current[i].Position);Vector3 segment=target[i]-target[i-1];float length=segment.Length();
                     if(originalLength>.008f&&Finite(length)&&Normalize(segment,out var direction)){
-                        float min=Math.Max(.004f,originalLength*.65f),maxLength=originalLength*1.35f+.015f;
+                        float min=Math.Max(.004f,originalLength*(settings.BackHug?.50f:.65f)),maxLength=originalLength*(settings.BackHug?1.65f:1.35f)+.015f;
                         if(length<min||length>maxLength){var limited=target[i-1]+direction*Math.Clamp(length,min,maxLength);target[i]=current[i].Position+Limit(limited-current[i].Position,max);}
                     }
                 }
             }
             for(int i=0;i<n;i++){
-                Quaternion rotation=current[i].Rotation;
-                if(settings.Rotate){int prev=i==n-1?i-1:i,next=i==n-1?i:i+1;
-                    float angle=settings.MaxRotationDegrees*MathF.PI/180f*settings.Strength*(i==0?.65f:1f);
-                    rotation=CorrectRotation(rotation,current[next].Position-current[prev].Position,target[next]-target[prev],angle);
-                }
+                Quaternion rotation=AimRotation(current,target,i,settings,drapeBody);
                 if(!Finite(target[i])||!RotationValid(rotation)){valid=false;break;}
             }
             if(!valid)continue;
             for(int i=0;i<n;i++){
-                Quaternion q=current[i].Rotation;
-                if(settings.Rotate){int prev=i==n-1?i-1:i,next=i==n-1?i:i+1;q=CorrectRotation(q,current[next].Position-current[prev].Position,target[next]-target[prev],settings.MaxRotationDegrees*MathF.PI/180f*settings.Strength*(i==0?.65f:1f));}
+                Quaternion q=AimRotation(current,target,i,settings,drapeBody);
                 used.Add(c.NamedBones[i]);results.Add(new(c.NamedBones[i],target[i],q));
             }
         }

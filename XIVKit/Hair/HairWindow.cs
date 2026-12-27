@@ -32,8 +32,8 @@ internal sealed class HairWindow : IDisposable
     readonly string workspace;
     bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
     float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
-    float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f;
-    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false;
+    float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f,liveDrapeClearance=.105f,liveDrapeStrength=.85f;
+    bool liveTranslateRoot=true,liveRotate=true,liveFollowAnchors=true,liveMesh=false,livePostPhysics=false,liveBackHug=false;
     bool segmentCapsules,widerSwing,reduceAnimationPull,lighterHair,moreSolverPasses,releaseFixedLength,pinExistingAnchor,drapeWeights;
     float drapeAmount=.20f;
     string status="Scan your current hairstyle.";
@@ -177,7 +177,7 @@ internal sealed class HairWindow : IDisposable
     void StartLive()
     {
         if(scanned is not { } old||old.LiveChains.Length==0)return;
-        var settings=new HairPoseSolver.Settings(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors);
+        var settings=new HairPoseSolver.Settings(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength);
         var useMesh=liveMesh;var post=livePostPhysics;var drapedModel=previewModelBytes;
         Run(async()=>{
             var samples=useMesh?(drapedModel is not null?HairMeshClearance.Read(drapedModel,old.LiveChains.SelectMany(c=>c.NamedBones).Distinct()):old.MeshSamples):null;
@@ -247,12 +247,18 @@ internal sealed class HairWindow : IDisposable
                     ImGui.Checkbox("Translate hair roots",ref liveTranslateRoot);
                     ImGui.Checkbox("Rotate with corrected chain",ref liveRotate);
                     ImGui.Checkbox("Follow native spine targets",ref liveFollowAnchors);
+                    if(ImGui.Checkbox("Hug back with lower bones (experimental)",ref liveBackHug)&&!liveBackHug){liveChild=Math.Min(liveChild,.24f);liveTurn=Math.Min(liveTurn,60f);}
+                    if(liveBackHug){
+                        ImGui.TextWrapped("Lower bones seek the posed back surface in both directions. Root clearance remains independent. Allows more child translation and deformation.");
+                        ImGui.SliderFloat("Lower back clearance (m)",ref liveDrapeClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                        ImGui.SliderFloat("Back hug strength",ref liveDrapeStrength,0,1,"%.2f",ImGuiSliderFlags.AlwaysClamp);
+                    }
                     ImGui.BeginDisabled(scan.MeshSamples.Length==0);ImGui.Checkbox("Mesh-envelope clearance (approximate)",ref liveMesh);ImGui.EndDisabled();
                     ImGui.SliderFloat("Live strength",ref liveStrength,.1f,1f,"%.2f",ImGuiSliderFlags.AlwaysClamp);
                     ImGui.SliderFloat("Live back clearance (m)",ref liveClearance,.035f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
                     ImGui.SliderFloat("Max root move (m)",ref liveRoot,0,.12f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Max child move (m)",ref liveChild,.02f,.24f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
-                    ImGui.SliderFloat("Max rotation (deg)",ref liveTurn,0,60,"%.0f",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.SliderFloat("Max child move (m)",ref liveChild,.02f,liveBackHug?.40f:.24f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.SliderFloat("Max rotation (deg)",ref liveTurn,0,liveBackHug?100:60,"%.0f",ImGuiSliderFlags.AlwaysClamp);
                     ImGui.BeginDisabled(scan.LiveChains.Length==0);if(ImGui.Button("Start live correction"))StartLive();ImGui.EndDisabled();
                     ImGui.EndDisabled();
                     if(live.Running){ImGui.SameLine();if(ImGui.Button("Stop live correction"))StopLive();}
