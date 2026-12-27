@@ -62,7 +62,7 @@ internal sealed partial class HairWindow
 
     string? FilterIncomingHair(ushort index,string raw)
     {
-        if(disposed||!requested||!syncEnabled||!preferSmoothSync||client.IsGPosing||
+        if(disposed||patchInstaller.PauseHair||!requested||!syncEnabled||!preferSmoothSync||client.IsGPosing||
             !remoteSlots.TryGetValue(index,out var slot)||!slot.Hybrid||!slot.Preview.Running||!RemoteAllowed(slot,slot.Address)||
             PostPhysicsConflict())return null;
         // Heels installs the whole incoming tag set before announcing changed tags.
@@ -85,7 +85,7 @@ internal sealed partial class HairWindow
 
     void SyncTick()
     {
-        bool active=requested&&syncEnabled&&client.IsLoggedIn&&!client.IsGPosing&&objects.LocalPlayer is not null;
+        bool active=requested&&!patchInstaller.PauseHair&&syncEnabled&&client.IsLoggedIn&&!client.IsGPosing&&objects.LocalPlayer is not null;
         long now=Environment.TickCount64;
         if(!active){
             if(syncWasActive){syncWasActive=false;StopRemotes();managedAddresses.Clear();outputMode.Reset();nextSyncCheck=0;}

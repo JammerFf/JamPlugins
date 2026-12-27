@@ -22,6 +22,7 @@ internal sealed partial class HairWindow : IDisposable
     readonly HairPhysicsDispatcher dispatcher;
     readonly HairSyncTransport sync,hybridSync;
     readonly HairHybridReceiver hybridReceiver;
+    readonly HairPatchInstaller patchInstaller;
     readonly HairBoneBroadcastTransport boneSync;
     readonly IDalamudPluginInterface pluginInterface;
     readonly ICallGateSubscriber<bool> enabled;
@@ -40,7 +41,7 @@ internal sealed partial class HairWindow : IDisposable
     HairPreferences? savedPreferences;
     HairPreferences pendingPreferences;
     long preferenceSaveAt;
-    bool open,busy,disposed,requested,continuous=true,followBack,lowerBack=true;
+    bool open,busy,disposed,requested,patchPaused,continuous=true,followBack,lowerBack=true;
     readonly HairAutoGate<Snapshot> autoGate=new();
     long nextAutoCheck,startedAt;
     int generation;
@@ -67,7 +68,7 @@ internal sealed partial class HairWindow : IDisposable
 
     public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
     {
-        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);hybridSync=new(pi,framework,recipeTag:HairSyncTransport.HybridTag);boneSync=new(pi,framework);hybridReceiver=new(pi,framework,FilterIncomingHair,OnIncomingHairApplied);
+        pluginInterface=pi;this.framework=framework;this.objects=objects;this.client=client;this.data=data;this.log=log;dispatcher=new(framework,log,scanner,interop);live=new(framework,objects,client,log,dispatcher,remote:false);sync=new(pi,framework);hybridSync=new(pi,framework,recipeTag:HairSyncTransport.HybridTag);boneSync=new(pi,framework);hybridReceiver=new(pi,framework,FilterIncomingHair,OnIncomingHairApplied);patchInstaller=new(pi,framework);
         preferencePath=Path.Combine(pi.GetPluginConfigDirectory(),"hair-preferences.json");
         HairPreferences? preferences=null;
         try{preferences=HairPreferences.Read(preferencePath);}catch(Exception e){log.Warning("Could not read hair preferences ({Type}); using defaults.",e.GetType().Name);}
@@ -260,6 +261,14 @@ internal sealed partial class HairWindow : IDisposable
     void AutoTick(IFramework _)
     {
         if(disposed)return;
+        patchInstaller.Tick();
+        if(patchInstaller.PauseHair){
+            if(!patchPaused){patchPaused=true;generation++;lastStarted=false;autoGate.Reset();nextAutoCheck=0;nextSyncCheck=0;}
+            SyncTick();
+            if(live.Running)live.Stop();scanned=null;
+            patchInstaller.MarkHairPaused();status="Temporarily paused for the LivePose filter installer.";return;
+        }
+        if(patchPaused){patchPaused=false;generation++;lastStarted=false;autoGate.Reset();nextAutoCheck=0;nextSyncCheck=0;}
         SyncTick();
         if(!requested){if(live.Running){live.Stop();scanned=null;}return;}
         if(!client.IsLoggedIn||client.IsGPosing||objects.LocalPlayer is null){
@@ -359,6 +368,7 @@ internal sealed partial class HairWindow : IDisposable
                 else ImGui.TextWrapped("Smooth sync: friends with XIVKit and live hair sync enabled render your correction locally, without broadcasting continuous bone updates.");
             }
             if(requested&&syncEnabled)ImGui.TextDisabled(syncStatus);
+            patchInstaller.Draw();
             if(requested&&!live.Running&&!busy&&ImGui.Button("Retry / rescan")){autoGate.Reset();nextAutoCheck=0;}
             ImGui.BeginDisabled(busy);
             if(ImGui.CollapsingHeader("Advanced live settings")){
@@ -463,5 +473,5 @@ internal sealed partial class HairWindow : IDisposable
             ImGui.EndDisabled();dialogs.Draw();
         }ImGui.End();RememberPreferences();if(!show)TryClose();
     }
-    public void Dispose(){if(disposed)return;RememberPreferences(true);disposed=true;framework.Update-=AutoTick;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{DisposeSync();live.Dispose();dispatcher.Dispose();}}
+    public void Dispose(){if(disposed)return;RememberPreferences(true);disposed=true;framework.Update-=AutoTick;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{patchInstaller.Dispose();DisposeSync();live.Dispose();dispatcher.Dispose();}}
 }

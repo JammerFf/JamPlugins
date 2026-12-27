@@ -1,0 +1,61 @@
+using JTweaks.Hair;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Services;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Bindings.ImGui;
+namespace Dalamud.Bindings.ImGui {
+ internal static class ImGui {
+  internal static string? Click; static bool disabled;
+  public static bool CollapsingHeader(string s)=>true;
+  public static void TextWrapped(string s){}
+  public static void SameLine(){}
+  public static void BeginDisabled(bool value)=>disabled=value;
+  public static void EndDisabled()=>disabled=false;
+  public static bool Button(string s){bool yes=!disabled&&Click==s;if(Click==s)Click=null;return yes;}
+ }
+}
+namespace Dalamud.Plugin.Ipc { internal class ICallGateSubscriber<R>(Func<R> f){public R InvokeFunc()=>f();} }
+namespace Dalamud.Plugin.Services { internal class IFramework{public bool IsInFrameworkUpdateThread=true;} }
+namespace Dalamud.Plugin {
+ internal enum PluginListInvalidationKind{Loaded,Unloaded,Update,AutoUpdate}
+ internal class Manifest{public string RepoUrl="https://github.com/Caraxi/SimpleHeels";public Guid WorkingPluginId=Guid.NewGuid();public bool ScheduledForDeletion;}
+ internal class IExposedPlugin{public string InternalName="SimpleHeels";public Version Version=new("0.11.1.14");public bool IsLoaded=true,IsDev,IsTesting,IsBanned,IsOutdated;public Manifest Manifest=new();}
+ internal class AffectedPlugin{public string InternalName="SimpleHeels";public Guid WorkingPluginId;}
+ internal class IActivePluginsChangedEventArgs {public PluginListInvalidationKind Kind;public AffectedPlugin[] AffectedPlugins=[];}
+ internal class IDalamudPluginInterface {
+  public IExposedPlugin Plugin=new();public bool Api=true;public IEnumerable<IExposedPlugin> InstalledPlugins=>[Plugin];
+  public event Action<IActivePluginsChangedEventArgs>? ActivePluginsChanged;
+  public ICallGateSubscriber<R> GetIpcSubscriber<R>(string name)=>(ICallGateSubscriber<R>)(object)new ICallGateSubscriber<(int,int)>(()=>Api?(2,4):throw new InvalidOperationException());
+  public void Event(PluginListInvalidationKind kind,Guid? id=null)=>ActivePluginsChanged?.Invoke(new(){Kind=kind,AffectedPlugins=[new(){WorkingPluginId=id??Plugin.Manifest.WorkingPluginId}]});
+ }
+}
+internal static class HairPatchInstallerTests {
+ static int checks;
+ static void Check(bool yes,string m){if(!yes)throw new Exception("FAIL "+m);checks++;Console.WriteLine("PASS "+m);}
+ static void Click(HairPatchInstaller i,string s){ImGui.Click=s;i.Draw();}
+ static int Main(string[] args){
+  string root=Path.Combine(args[0],Guid.NewGuid().ToString("N")),roaming=Path.Combine(root,"Roaming"),local=Path.Combine(root,"Local");
+  string target=HairPatchFile.Target(roaming),backup=HairPatchFile.Backup(local);Directory.CreateDirectory(Path.GetDirectoryName(target)!);File.Copy(args[1],target);
+  Func<Stream> payload=()=>File.OpenRead(args[2]);
+  string Hash()=>HairPatchFile.Hash(target);
+  var pi=new IDalamudPluginInterface();var fw=new IFramework();long now=10000;
+  using var installer=new HairPatchInstaller(pi,fw,()=>now,roaming,local,payload);
+  Check(Hash()==HairPatchFile.OriginalHash&&!installer.PauseHair&&!File.Exists(backup),"No installation at construction or ordinary draw");
+  installer.Draw();installer.Tick();Check(Hash()==HairPatchFile.OriginalHash&&!File.Exists(backup),"Idle installer never writes");
+  Click(installer,"Prepare filter install");Check(installer.PauseHair,"Preparing explicitly suspends hair before unload");
+  installer.MarkHairPaused();pi.Plugin.IsLoaded=false;pi.Api=false;now+=2000;installer.Tick();Click(installer,"Install verified filter now");installer.Tick();Check(Hash()==HairPatchFile.OriginalHash&&!File.Exists(backup),"A false loaded checkbox without completed unload event is insufficient");
+  pi.Event(PluginListInvalidationKind.Unloaded,Guid.NewGuid());now+=2000;installer.Tick();Click(installer,"Install verified filter now");installer.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Unrelated plugin identity cannot authorize installation");
+  pi.Event(PluginListInvalidationKind.Unloaded);now+=200;installer.Tick();Click(installer,"Install verified filter now");installer.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Early unload event still waits for settling interval");
+  now+=2000;pi.Api=true;installer.Tick();Click(installer,"Install verified filter now");installer.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Still-active Heels/LivePose IPC refuses replacement");
+  pi.Api=false;installer.Tick();Click(installer,"Install verified filter now");Check(Hash()==HairPatchFile.OriginalHash,"Draw only queues action; never replaces DLL on render callback");
+  installer.Tick();Check(Hash()==HairPatchFile.PatchHash&&HairPatchFile.Hash(backup)==HairPatchFile.OriginalHash&&installer.PauseHair,"Confirmed unload installs exact payload and verified backup");
+  pi.Plugin.IsLoaded=true;pi.Api=true;pi.Event(PluginListInvalidationKind.Loaded);installer.Tick();now+=1999;installer.Tick();Check(installer.PauseHair,"Hair waits for reloaded plugin to settle");now+=2;installer.Tick();Check(!installer.PauseHair,"Requested hair correction resumes after reload");
+  Click(installer,"Prepare restore original");installer.MarkHairPaused();pi.Plugin.IsLoaded=false;pi.Api=false;pi.Event(PluginListInvalidationKind.Unloaded);now+=2000;installer.Tick();Click(installer,"Restore verified original now");installer.Tick();Check(Hash()==HairPatchFile.OriginalHash&&installer.PauseHair,"Verified rollback restores exact original without changing config");
+  pi.Plugin.IsLoaded=true;pi.Api=true;pi.Event(PluginListInvalidationKind.Loaded);installer.Tick();now+=2001;installer.Tick();Click(installer,"Prepare filter install");installer.MarkHairPaused();pi.Plugin.IsLoaded=false;pi.Api=false;pi.Event(PluginListInvalidationKind.Unloaded);now+=2000;installer.Tick();Click(installer,"Install verified filter now");pi.Plugin.IsLoaded=true;pi.Api=true;pi.Event(PluginListInvalidationKind.Loaded);installer.Tick();Check(Hash()==HairPatchFile.OriginalHash,"Reload before queued write invalidates permission");
+  bool threw=false;try{HairPatchFile.Apply(roaming,local,false,()=>false,payload);}catch(InvalidOperationException){threw=true;}Check(threw&&Hash()==HairPatchFile.OriginalHash,"File helper independently refuses inactive permission");
+  int count=0;threw=false;try{HairPatchFile.Apply(roaming,local,false,()=>++count==1,payload);}catch(InvalidOperationException){threw=true;}Check(threw&&Hash()==HairPatchFile.OriginalHash,"Atomic write rechecks unload permission after staging");
+  File.WriteAllText(target,"wrong binary");threw=false;try{HairPatchFile.Apply(roaming,local,false,()=>true,payload);}catch(InvalidOperationException){threw=true;}Check(threw&&File.ReadAllText(target)=="wrong binary","Unrecognized target version remains untouched");
+  using var gzip=payload();Check(HairPatchFile.ReadPayload(gzip).Length==HairPatchFile.PatchSize,"Bundled payload bounded and SHA256-verified");
+  Console.WriteLine($"Hair patch installer: {checks} offline checks passed.");return 0;
+ }
+}

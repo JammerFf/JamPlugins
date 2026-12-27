@@ -1,6 +1,6 @@
 # Builds XIVKit using the .NET 10 Roslyn and reference assemblies included with PowerShell 7.6.
 # Alternatively: dotnet build -c Release -p:DalamudLibPath="path-to-Dalamud-API-15"
-param([string]$DalamudPath=(Join-Path $env:APPDATA 'XIVLauncher\addon\Hooks\15.0.5.0'),[string]$OutPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.70'))
+param([string]$DalamudPath=(Join-Path $env:APPDATA 'XIVLauncher\addon\Hooks\15.0.5.0'),[string]$OutPath=(Join-Path $PSScriptRoot '..\artifacts\XIVKit-release-0.1.71'))
 $ErrorActionPreference='Stop'
 if([Environment]::Version.Major -ne 10){throw 'Use PowerShell with .NET 10 or the dotnet SDK.'}
 [void][Reflection.Assembly]::LoadFrom((Join-Path $PSHOME 'Microsoft.CodeAnalysis.dll'))
@@ -33,7 +33,11 @@ $options=[Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions]::new([Microsof
 $comp=[Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create('JTweaks',$trees,$refs,$options)
 $buffer=[IO.MemoryStream]::new()
 try{
- $result=$comp.Emit($buffer)
+ $patchPath=Join-Path $PSScriptRoot 'ThirdParty\LivePosePatch\LivePose-0.11.1.14-filter.dll.gz'
+ $provider=[Func[IO.Stream]]({[IO.File]::OpenRead($patchPath)}.GetNewClosure())
+ $resources=[Collections.Generic.List[Microsoft.CodeAnalysis.ResourceDescription]]::new()
+ $resources.Add([Microsoft.CodeAnalysis.ResourceDescription]::new('XIVKit.Hair.LivePoseFilter.0.11.1.14.gz',$provider,$true))
+ $result=$comp.Emit($buffer,$null,$null,$null,$resources,$null,[Threading.CancellationToken]::None)
  $result.Diagnostics | Where-Object {$_.Severity -in 'Warning','Error'} | ForEach-Object ToString
  if(!$result.Success){throw 'Build did not pass.'}
  [IO.Directory]::CreateDirectory($OutPath)|Out-Null
