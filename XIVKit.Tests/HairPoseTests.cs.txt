@@ -18,11 +18,13 @@ class HairPoseTests
  static void Main(){
  var defaults=new HairPreferences().Normalized();
  Check(defaults.PostPhysics&&defaults.HairA&&defaults.Lift!.Auto&&defaults.Lift.BodyRelative&&defaults.Lift.Combine&&defaults.Lift.RedOnly&&defaults.Lift.SuppressProne,"Recommended live mode defaults enabled but no automatic run flag");
- var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,BroadcastBones=true,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
+ var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,SyncViaPlayerSync=false,BroadcastBones=true,BroadcastIdleDeadband=.025f,PreferSmoothSync=false,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
  var json=System.Text.Json.JsonSerializer.Serialize(configured);
  var restored=System.Text.Json.JsonSerializer.Deserialize<HairPreferences>(json)!.Normalized();
  Check(restored==configured,"Saved control settings round-trip including disabled modes and slider values");
  Check(new HairPreferences{Pose=null,Lift=null}.Normalized()==defaults,"Missing nested settings use recommended defaults");
+ Check(defaults.PreferSmoothSync&&defaults.BroadcastIdleDeadband==.01f,"Default automatic smooth priority and one-centimeter broadcast-only deadband");
+ Check((defaults with{BroadcastIdleDeadband=.2f}).Normalized().BroadcastIdleDeadband==.05f&&(defaults with{BroadcastIdleDeadband=-1f}).Normalized().BroadcastIdleDeadband==0&&(defaults with{BroadcastIdleDeadband=float.NaN}).Normalized().BroadcastIdleDeadband==.01f,"Broadcast slider clamps bad settings without altering local preferences");
  var unsafeSaved=configured with{Pose=configured.Pose! with{Clearance=2,MaxChildTranslation=2,Strength=float.NaN},Lift=configured.Lift! with{Amount=-3,ChainRotation=400}};
  var safeSaved=unsafeSaved.Normalized();
  Check(safeSaved.Pose!.Clearance==.20f&&safeSaved.Pose.MaxChildTranslation==.40f&&safeSaved.Pose.Strength==defaults.Pose!.Strength&&safeSaved.Lift!.Amount==0&&safeSaved.Lift.ChainRotation==100,"Saved numeric settings are bounded and non-finite settings restored safely");

@@ -14,6 +14,8 @@ public sealed record HairPreferences
     public bool LiveEnabled { get; init; }
     public bool SyncViaPlayerSync { get; init; } = true;
     public bool BroadcastBones { get; init; }
+    public float BroadcastIdleDeadband { get; init; } = .01f;
+    public bool PreferSmoothSync { get; init; } = true;
 
     internal static HairPreferences? Read(string path)
     {
@@ -41,6 +43,7 @@ public sealed record HairPreferences
         var safeLift=defaults.Lift! with{
             Auto=lift.Auto,BodyRelative=lift.BodyRelative,Combine=lift.Combine,RedOnly=lift.RedOnly,
             ReverseRed=lift.ReverseRed,SuppressProne=lift.SuppressProne};
-        return this with{Pose=HairPoseSolver.Retune(safePose,pose),Lift=HairPoseSolver.Retune(safeLift,lift)};
+        return this with{Pose=HairPoseSolver.Retune(safePose,pose),Lift=HairPoseSolver.Retune(safeLift,lift),
+            BroadcastIdleDeadband=float.IsFinite(BroadcastIdleDeadband)?Math.Clamp(BroadcastIdleDeadband,0,.05f):defaults.BroadcastIdleDeadband};
     }
 }

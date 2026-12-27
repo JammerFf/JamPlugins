@@ -11,21 +11,21 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
     string? owned,lastComposed,restoreTag,lastBase;
     HairBoneSyncFrame? lastFrame;
     long nextWrite,nextIdleWrite;
-    static bool Significant(HairBoneSyncFrame? previous,HairBoneSyncFrame current)
+    static bool Significant(HairBoneSyncFrame? previous,HairBoneSyncFrame current,float distance=.005f,float degrees=2f)
     {
         if(previous is null||previous.ObjectId!=current.ObjectId||previous.Timeline!=current.Timeline||
             previous.SecondaryTimeline!=current.SecondaryTimeline)return true;
         var before=previous.Edits.ToDictionary(e=>(e.Name,e.Partial));
         foreach(var e in current.Edits){
             before.Remove((e.Name,e.Partial),out var prior);
-            if(System.Numerics.Vector3.Distance(prior.Position,e.Position)>=.005f||
-                MathF.Abs(prior.RedDegrees-e.RedDegrees)>=2f)return true;
+            if(System.Numerics.Vector3.Distance(prior.Position,e.Position)>=distance||
+                MathF.Abs(prior.RedDegrees-e.RedDegrees)>=degrees)return true;
         }
-        return before.Values.Any(e=>e.Position.Length()>=.005f||MathF.Abs(e.RedDegrees)>=2f);
+        return before.Values.Any(e=>e.Position.Length()>=distance||MathF.Abs(e.RedDegrees)>=degrees);
     }
     public string Status{get;private set;}="Waiting for verified LivePose data.";
     public bool OwnsTag=>owned is not null;
-    public void Tick(HairBoneSyncFrame? frame)
+    public void Tick(HairBoneSyncFrame? frame,float idleDeadband=0f)
     {
         if(frame is null){Clear();return;}
         try{
@@ -56,7 +56,18 @@ internal sealed class HairBoneBroadcastPublisher(Func<string?> readPose,Func<str
             }
             if(stillOwn&&string.Equals(lastComposed,composed,StringComparison.Ordinal)){Status="Hair offsets in outgoing LivePose tag.";return;}
             if(now<nextWrite)return;
-            if(stillOwn&&now<nextIdleWrite&&string.Equals(lastBase,baseJson,StringComparison.Ordinal)&&!Significant(lastFrame,frame))return;
+            bool sameBase=stillOwn&&string.Equals(lastBase,baseJson,StringComparison.Ordinal);
+            idleDeadband=float.IsFinite(idleDeadband)?Math.Clamp(idleDeadband,0,.05f):.01f;
+            // Last *sent* correction, not the previous sampled frame: incremental turns
+            // accumulate until they exceed the deadband. Never suppress pose/timeline changes.
+            if(idleDeadband>0){
+                var previous=stillOwn?lastFrame:frame with{Edits=[]};
+                if((sameBase||!stillOwn)&&!Significant(previous,frame,idleDeadband,idleDeadband*200f)){
+                    Status=stillOwn?"Holding broadcast steady (idle sway).":"Idle sway below broadcast threshold.";
+                    return;
+                }
+            }
+            if(sameBase&&now<nextIdleWrite&&!Significant(lastFrame,frame))return;
             if(!HairBoneBroadcastCodec.TryCompress(composed,out var outgoing)||outgoing is null||
                 !HairBoneBroadcastCodec.TryCompress(baseJson!,out var fallback)){
                 Clear();Status="LivePose data exceeds the safe broadcast bounds.";return;

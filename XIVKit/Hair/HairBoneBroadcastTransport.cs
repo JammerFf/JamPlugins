@@ -31,10 +31,10 @@ internal sealed class HairBoneBroadcastTransport : IDisposable
         publisher=new(ReadPose,()=>getTag.InvokeFunc(0,Tag),value=>setTag.InvokeAction(0,Tag,value),()=>removeTag.InvokeAction(0,Tag),()=>Environment.TickCount64);
     }
     string? ReadPose(){try{return livePoseApi.InvokeFunc()==(1,0)?getPose.InvokeFunc(0):null;}catch{return null;}}
-    public void Tick(HairBoneSyncFrame? frame)
+    public void Tick(HairBoneSyncFrame? frame,float idleDeadband)
     {
         if(disposed||!framework.IsInFrameworkUpdateThread)return;
-        publisher.Tick(frame);
+        publisher.Tick(frame,idleDeadband);
     }
     public bool Clear()=>!publisher.OwnsTag||framework.IsInFrameworkUpdateThread&&publisher.Clear();
     public void Dispose()

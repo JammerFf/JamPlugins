@@ -221,7 +221,7 @@ internal sealed partial class HairWindow : IDisposable
     HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra,liveSmooth,liveIdleDeadband);
     HairPoseSolver.HairALiftSettings CurrentLiftSettings()=>new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne);
     HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?CurrentLiftSettings():null;
-    HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,LiveEnabled=requested,SyncViaPlayerSync=syncEnabled,BroadcastBones=broadcastBones};
+    HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,LiveEnabled=requested,SyncViaPlayerSync=syncEnabled,BroadcastBones=broadcastBones,BroadcastIdleDeadband=broadcastIdleDeadband,PreferSmoothSync=preferSmoothSync};
     void LoadPreferences(HairPreferences p)
     {
         var pose=p.Pose!;var lift=p.Lift!;
@@ -231,7 +231,7 @@ internal sealed partial class HairWindow : IDisposable
         liveHairALift=lift.Amount;liveHairAAuto=lift.Auto;liveHairABack=lift.BodyRelative;liveHairACombine=lift.Combine;
         liveCombinedStrength=lift.ChainStrength;liveCombinedMove=lift.ChainMove;liveCombinedTurn=lift.ChainRotation;
         liveRedOnly=lift.RedOnly;liveReverseRed=lift.ReverseRed;liveSuppressProne=lift.SuppressProne;
-        livePostPhysics=p.PostPhysics;liveHairA=p.HairA;liveMesh=p.Mesh;followBack=p.FollowBack;requested=p.LiveEnabled;syncEnabled=p.SyncViaPlayerSync;broadcastBones=p.BroadcastBones;
+        livePostPhysics=p.PostPhysics;liveHairA=p.HairA;liveMesh=p.Mesh;followBack=p.FollowBack;requested=p.LiveEnabled;syncEnabled=p.SyncViaPlayerSync;broadcastBones=p.BroadcastBones;broadcastIdleDeadband=p.BroadcastIdleDeadband;preferSmoothSync=p.PreferSmoothSync;
     }
     void RememberPreferences(bool flush=false)
     {
@@ -349,7 +349,12 @@ internal sealed partial class HairWindow : IDisposable
             if(ImGui.Checkbox("Sync via PlayerSync",ref syncEnabled)){RememberPreferences(true);nextSyncCheck=0;}
             if(syncEnabled){
                 if(ImGui.Checkbox("Broadcast actual bone offsets via Heels LivePose (compatibility)",ref broadcastBones)){RememberPreferences(true);nextSyncCheck=0;}
-                if(broadcastBones)ImGui.TextWrapped("Friends need compatible Heels LivePose and PlayerSync, not XIVKit. Adaptive snapshots (up to 2/sec) preserve manual pose data; remote motion is limited by the sync channel.");
+                if(broadcastBones){
+                    if(ImGui.Checkbox("Prefer smooth XIVKit sync when possible",ref preferSmoothSync)){RememberPreferences(true);nextSyncCheck=0;}
+                    float cm=broadcastIdleDeadband*100f;
+                    if(ImGui.SliderFloat("Broadcast idle sway suppression (cm)",ref cm,0,5,"%.1f",ImGuiSliderFlags.AlwaysClamp)){broadcastIdleDeadband=cm/100f;RememberPreferences();}
+                    ImGui.TextWrapped("Higher values ignore more minor hair movements in compatibility broadcasts only (0 = off). Friends without XIVKit use bounded LivePose snapshots. Smooth mode is preferred when all nearby paired players advertise support.");
+                }
                 else ImGui.TextWrapped("Smooth sync: friends with XIVKit and live hair sync enabled render your correction locally, without broadcasting continuous bone updates.");
             }
             if(requested&&syncEnabled)ImGui.TextDisabled(syncStatus);

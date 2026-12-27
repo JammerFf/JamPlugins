@@ -75,6 +75,19 @@ class HairBoneBroadcastTests
         now+=100;zeroPublisher.Tick(Frame(.2f,52));Check(sets==before+1,"Zero clear also consumes snapshot budget");
         now+=400;zeroPublisher.Tick(Frame(.2f,52));Check(sets==before+2,"New movement resumes within the bounded cadence");
         Check(zeroPublisher.Clear()&&liveTag is null,"Explicit disable clears immediately, even during cooldown");
+        now=20000;baseJson=Base();liveTag=Tag(baseJson);before=sets;
+        var idlePublisher=new HairBoneBroadcastPublisher(()=>baseJson,()=>liveTag,v=>{liveTag=v;sets++;},()=>{liveTag=null;removes++;},()=>now);
+        idlePublisher.Tick(Frame(.2f,52),.02f);Check(sets==before+1,"Significant initial pose publishes with idle suppression enabled");
+        for(int i=1;i<=20;i++){now+=500;idlePublisher.Tick(Frame(.2f+(i%2==0?.007f:-.007f),52+(i%2==0?2:-2)),.02f);}
+        Check(sets==before+1,"Repeated idle sway does not send even after many idle intervals");
+        now+=500;idlePublisher.Tick(Frame(.212f,54),.02f);Check(sets==before+1,"Subthreshold drift held relative to last sent pose");
+        now+=500;idlePublisher.Tick(Frame(.224f,54),.02f);Check(sets==before+2,"Accumulated meaningful hair movement still broadcasts");
+        now+=1000;idlePublisher.Tick(Frame(.2265f,55),0);Check(sets==before+3,"Slider zero restores normal adaptive broadcast behavior");
+        now+=500;baseJson=Base("0.09");idlePublisher.Tick(Frame(.227f,55),.05f);
+        Check(sets==before+4&&HairBoneBroadcastCodec.TryDecompress(liveTag,out var changedBase)&&JsonNode.DeepEquals(Active(Parse(baseJson))[0],Active(Parse(changedBase!))[0]),"Manual pose edits bypass idle suppression");
+        now+=500;idlePublisher.Tick(Frame(.227f,55) with{Timeline=44},.05f);Check(sets==before+5,"Timeline changes bypass idle suppression");
+        Check(idlePublisher.Clear(),"Idle suppression never blocks explicit cleanup");
+        now+=1000;before=sets;idlePublisher.Tick(Frame(.005f,1),.02f);Check(sets==before&&!idlePublisher.OwnsTag,"Tiny movements from neutral do not start a broadcast");
         Console.WriteLine($"Hair bone broadcast: {checks} offline checks passed.");
     }
 }

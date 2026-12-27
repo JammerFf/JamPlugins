@@ -76,6 +76,31 @@ internal sealed record HairSyncPayload
     }
 }
 
+internal enum HairSyncOutput { None, Recipe, Compatibility }
+
+/// <summary>Choose one output for the whole visible sync audience. Heels has a single
+/// outgoing pose tag, so never send both representations to a mixed audience.
+/// Stabilize opt-in capability changes and leave a brief clear period between modes.</summary>
+internal sealed class HairSyncModeGate
+{
+    HairSyncOutput selected;
+    long? readySince;
+    long outputAt;
+    internal HairSyncOutput Select(bool broadcast,bool preferSmooth,bool allReady,bool recipeAvailable,long now)
+    {
+        bool eligible=broadcast&&preferSmooth&&recipeAvailable&&allReady;
+        if(eligible)readySince??=now;else readySince=null;
+        bool smooth=!broadcast||(eligible&&(selected==HairSyncOutput.Recipe||now-readySince!.Value>=1500));
+        HairSyncOutput desired=smooth?HairSyncOutput.Recipe:HairSyncOutput.Compatibility;
+        if(selected!=desired){
+            outputAt=selected==HairSyncOutput.None?now:now+1000;
+            selected=desired;
+        }
+        return now>=outputAt?selected:HairSyncOutput.None;
+    }
+    internal void Reset(){selected=HairSyncOutput.None;readySince=null;outputAt=0;}
+}
+
 #if !HAIR_SYNC_PAYLOAD_ONLY
 /// <summary>Optional local-only IPC with SimpleHeels (API 2.4+) and PlayerSync.
 /// All IPC calls happen on the framework thread. Incoming callbacks only enqueue indices;
@@ -84,6 +109,8 @@ internal sealed record HairSyncPayload
 internal sealed class HairSyncTransport : IDisposable
 {
     internal const string TagName="XIVKit.HairCorrection.v1";
+    internal const string ReceiverTag="XIVKit.HairCorrection.Receiver.v1";
+    internal const string ReceiverReady="1";
     private const int RemoteMin=2,RemoteMax=199,QueueLimit=64,ReadBudget=32;
     private const long DebounceMs=750,ProbeMs=2000;
     private readonly IFramework framework;
@@ -102,6 +129,8 @@ internal sealed class HairSyncTransport : IDisposable
     private long nextProbe,nextLocalRead,nextPublish,readBudgetStart;
     private int reads;
     private string? pending,lastSent;
+    private long nextReceiverRead;
+    private bool receiverWanted,receiverOwned;
 
     internal HairSyncTransport(IDalamudPluginInterface pluginInterface,IFramework framework,Func<long>? clock=null)
     {
@@ -128,7 +157,7 @@ internal sealed class HairSyncTransport : IDisposable
             heelsAvailable=version.Item1==2&&version.Item2>=4;
             if(heelsAvailable&&!subscribed){tagChanged.Subscribe(OnTagChanged);subscribed=true;}
         }catch{heelsAvailable=false;}
-        if(!heelsAvailable||!before){localKnown=false;lastSent=null;nextLocalRead=0;}
+        if(!heelsAvailable||!before){localKnown=false;lastSent=null;nextLocalRead=0;nextReceiverRead=0;receiverOwned=false;}
         available=false;
         if(heelsAvailable)try{
             // The currently verified PlayerSync build uses the historical MareSempiterne
@@ -179,6 +208,33 @@ internal sealed class HairSyncTransport : IDisposable
             HairSyncPayload.TryDecode(raw,out payload);
             return true;
         }catch{return false;}
+    }
+
+    // Tiny, versioned capability flag. No identity, settings, or continuous updates.
+    // Always verify the current actor through the caller's managed-address guard.
+    internal bool TryReceiver(ushort index)
+    {
+        if(index<RemoteMin||index>RemoteMax||!framework.IsInFrameworkUpdateThread||!Available)return false;
+        try{return string.Equals(getTag.InvokeFunc(index,ReceiverTag),ReceiverReady,StringComparison.Ordinal);}catch{return false;}
+    }
+    internal void TickReceiver(bool want)
+    {
+        if(disposed||!framework.IsInFrameworkUpdateThread)return;
+        long now=Now;want=want&&Available;
+        if(receiverWanted!=want){receiverWanted=want;nextReceiverRead=0;}
+        if(now<nextReceiverRead)return;
+        nextReceiverRead=now+ProbeMs;
+        _=Probe();if(!heelsAvailable)return;
+        try{
+            string? existing=getTag.InvokeFunc(0,ReceiverTag);
+            if(want){
+                if(existing!=ReceiverReady)setTag.InvokeAction(0,ReceiverTag,ReceiverReady);
+                receiverOwned=true;
+            }else{
+                if(existing==ReceiverReady)removeTag.InvokeAction(0,ReceiverTag);
+                receiverOwned=false;
+            }
+        }catch{}
     }
 
     // Supply null when live correction is inactive or sharing is opted out.
@@ -240,11 +296,14 @@ internal sealed class HairSyncTransport : IDisposable
         if(disposed)return;
         // Usual lifecycle stops on the framework thread. If disposal was made off-thread,
         // queue a guarded cleanup for our last published value, not any replacement tag.
-        if(framework.IsInFrameworkUpdateThread)ClearCore(true);
-        else if(lastSent is string own){
+        if(framework.IsInFrameworkUpdateThread){ClearCore(true);nextReceiverRead=0;TickReceiver(false);}
+        else if(lastSent is not null||receiverOwned){
+            string? own=lastSent;bool receiver=receiverOwned;
             try{
                 _=framework.RunOnFrameworkThread(()=>{
-                    try{if(string.Equals(getTag.InvokeFunc(0,TagName),own,StringComparison.Ordinal))removeTag.InvokeAction(0,TagName);}
+                    try{if(own is not null&&string.Equals(getTag.InvokeFunc(0,TagName),own,StringComparison.Ordinal))removeTag.InvokeAction(0,TagName);}
+                    catch{}
+                    try{if(receiver&&getTag.InvokeFunc(0,ReceiverTag)==ReceiverReady)removeTag.InvokeAction(0,ReceiverTag);}
                     catch{}
                 });
             }catch{}

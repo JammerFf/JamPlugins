@@ -39,8 +39,8 @@ namespace Dalamud.Plugin
         public List<PluginState> InstalledPlugins {get;set;}=[new("MareSempiterne")];
         public (int,int) Version=(2,4);
         public bool PlayerSyncIpc=true;
-        public int Writes,Removals,Reads;
-        public Dictionary<int,string> Tags=[];
+        public int Writes,Removals,Reads,ReceiverWrites,ReceiverRemovals;
+        public Dictionary<int,string> Tags=[],ReceiverTags=[];
         public List<nint> Addresses=[0,12,12,13];
         public ICallGateSubscriber<int,string,string?,object?> Events=new();
         public ICallGateSubscriber<R> GetIpcSubscriber<R>(string name)=>name switch{
@@ -51,14 +51,14 @@ namespace Dalamud.Plugin
         };
         public ICallGateSubscriber<A,B,R> GetIpcSubscriber<A,B,R>(string name)=>name switch{
             "SimpleHeels.GetTag"=>(ICallGateSubscriber<A,B,R>)(object)new ICallGateSubscriber<int,string,string?>(
-                (i,tag)=>{if(tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Reads;return Tags.GetValueOrDefault(i);}),
+                (i,tag)=>{if(tag==HairSyncTransport.ReceiverTag)return ReceiverTags.GetValueOrDefault(i);if(tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Reads;return Tags.GetValueOrDefault(i);}),
             "SimpleHeels.RemoveTag"=>(ICallGateSubscriber<A,B,R>)(object)new ICallGateSubscriber<int,string,object?>(
-                action:(i,tag)=>{if(i!=0||tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Removals;Tags.Remove(i);}),
+                action:(i,tag)=>{if(i!=0)throw new InvalidOperationException();if(tag==HairSyncTransport.ReceiverTag){++ReceiverRemovals;ReceiverTags.Remove(i);return;}if(tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Removals;Tags.Remove(i);}),
             _=>throw new NotSupportedException()
         };
         public ICallGateSubscriber<A,B,C,R> GetIpcSubscriber<A,B,C,R>(string name)=>name switch{
             "SimpleHeels.SetTag"=>(ICallGateSubscriber<A,B,C,R>)(object)new ICallGateSubscriber<int,string,string,object?>(
-                (i,tag,value)=>{if(i!=0||tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Writes;Tags[i]=value;}),
+                (i,tag,value)=>{if(i!=0)throw new InvalidOperationException();if(tag==HairSyncTransport.ReceiverTag){++ReceiverWrites;ReceiverTags[i]=value;return;}if(tag!=HairSyncTransport.TagName)throw new InvalidOperationException();++Writes;Tags[i]=value;}),
             "SimpleHeels.TagChanged"=>(ICallGateSubscriber<A,B,C,R>)(object)Events,
             _=>throw new NotSupportedException()
         };
@@ -158,8 +158,30 @@ internal static class HairSyncTests
         Check(!transport.Available,"unsupported Heels API minor rejected");
         pi.Version=(2,4);clock+=2000;transport.Tick(a);clock+=750;transport.Tick(a);
         Check(pi.Tags.ContainsKey(0),"available supported sink resumes sharing");
+        // Ready tags are independent of pose recipes. Never touch remote tags.
+        transport.TickReceiver(true);
+        Check(pi.ReceiverWrites==1&&pi.ReceiverTags[0]==HairSyncTransport.ReceiverReady,"Only local capability advertised");
+        clock+=3000;transport.TickReceiver(true);
+        Check(pi.ReceiverWrites==1,"Unchanged readiness tag is not resent");
+        pi.ReceiverTags[2]=HairSyncTransport.ReceiverReady;pi.ReceiverTags[3]="unknown";
+        Check(transport.TryReceiver(2)&&!transport.TryReceiver(3)&&!transport.TryReceiver(0)&&!transport.TryReceiver(199),"Only supported remote receiver capability accepted");
+        fw.IsInFrameworkUpdateThread=false;transport.TickReceiver(false);Check(!transport.TryReceiver(2)&&pi.ReceiverTags.ContainsKey(0),"No off-thread capability IPC");
+        fw.IsInFrameworkUpdateThread=true;transport.TickReceiver(false);
+        Check(!pi.ReceiverTags.ContainsKey(0)&&pi.ReceiverTags.ContainsKey(2)&&pi.ReceiverRemovals==1,"Disabling ready status removes only local flag");
+        transport.TickReceiver(true);Check(pi.ReceiverTags.ContainsKey(0),"Readiness restored on opt-in");
         transport.Dispose();
-        Check(!pi.Tags.ContainsKey(0),"dispose clears own tag");
+        Check(!pi.Tags.ContainsKey(0)&&!pi.ReceiverTags.ContainsKey(0)&&pi.ReceiverTags.ContainsKey(2),"Dispose clears own recipe and capability only");
+        var gate=new HairSyncModeGate();
+        Check(gate.Select(true,true,false,true,0)==HairSyncOutput.Compatibility,"Missing or mixed audience uses compatible snapshots");
+        Check(gate.Select(true,true,true,true,500)==HairSyncOutput.Compatibility&&gate.Select(true,true,true,true,1999)==HairSyncOutput.Compatibility,"All-ready audience must be stable");
+        Check(gate.Select(true,true,true,true,2000)==HairSyncOutput.None&&gate.Select(true,true,true,true,2999)==HairSyncOutput.None,"Before preferring smooth mode clear old snapshots");
+        Check(gate.Select(true,true,true,true,3000)==HairSyncOutput.Recipe,"Two capable opted-in players prefer smooth despite broadcast checked");
+        Check(gate.Select(true,true,false,true,3100)==HairSyncOutput.None&&gate.Select(true,true,false,true,4100)==HairSyncOutput.Compatibility,"Unknown peer switches back exclusively after clear period");
+        gate.Reset();
+        Check(gate.Select(false,true,false,true,5000)==HairSyncOutput.Recipe,"Explicit recipe mode ignores capability presence");
+        Check(gate.Select(true,false,true,true,5100)==HairSyncOutput.None&&gate.Select(true,false,true,true,6100)==HairSyncOutput.Compatibility,"Explicit fallback remains available");
+        gate.Reset();
+        Check(gate.Select(true,true,true,false,7000)==HairSyncOutput.Compatibility&&gate.Select(true,true,true,false,9000)==HairSyncOutput.Compatibility,"Unsupported local recipe cannot switch to smooth mode");
         Console.WriteLine($"Hair sync transport: {checks} checks passed.");
         return 0;
     }
