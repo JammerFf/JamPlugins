@@ -1,0 +1,46 @@
+using JTweaks.Hair;
+using System.Numerics;
+using System.IO.Compression;
+using System.Text.Json;
+
+class HairTests
+{
+ static int checks;
+ static void Check(bool cond,string name){if(!cond)throw new Exception("FAILED: "+name);checks++;Console.WriteLine("PASS "+name);}
+ static void Reject(Action a,string name){bool rejected=false;try{a();}catch(InvalidDataException){rejected=true;}Check(rejected,name);}
+ static PhybName N(string s)=>PhybName.From(s);
+ static PhybFile Body()=>new(){Collision=new(){Capsules=[new(){Name=N("sako_l"),StartBone=N("j_sebo_c"),EndBone=N("j_sako_l"),Radius=.06f,StartOffset=new(.03f,0,0),EndOffset=new(.01f,.02f,0)},new(){Name=N("sako_r"),StartBone=N("j_sebo_c"),EndBone=N("j_sako_r"),Radius=.06f},new(){Name=N("base_kubi"),StartBone=N("j_kubi"),EndBone=N("j_kubi"),Radius=.05f}],Spheres=[new(){Name=N("base_sako_inside_l"),Bone=N("j_sebo_b"),Thickness=.145f}],Ellipsoids=[new(){Name=N("chest_l"),Bone=N("j_mune_l"),Radius=.07f,Offset1=new(.02f,0,0)}]}};
+ static PhybFile Hair()=>new(){Collision=new(){Spheres=[new(){Name=N("old_head"),Bone=N("j_kao"),Thickness=.05f}]},Simulators=[new(){Group=24,CollisionLoop=1,Collisions=[new(){Name=N("old_head"),Type=PhybCollisionType.Outside}],Chains=[new(){Collisions=[new(){Name=N("other"),Type=PhybCollisionType.Inside}],Nodes=[new(){Bone=N("hair_a"),CollisionFlags=1},new(){Bone=N("hair_b"),CollisionFlags=3,ContinuousCollisionFlags=1},new(){Bone=N("hair_c"),CollisionFlags=2},new(){Radius=.01f,GravityScale=.8f}]},new(){Nodes=[new(){Bone=N("not_in_model")},new()]}],Pins=[new(){Chain=0,Node=2,Bone=N("j_kao")}],Attracts=[new(){Bone=N("j_sebo_c"),Chain=0,Node=1,Stiffness=12,Offset=new(.02f,0,0)}],Springs=[new(){Chain1=0,Node1=1,Chain2=0,Node2=2,StretchStiffness=3,CompressStiffness=4}],Connectors=[new(){Chain1=0,Node1=1,Chain2=0,Node2=2,CollisionFlags=1,ContinuousCollisionFlags=1}]},new(){Flags=PhybSimulatorFlags.None,Chains=[new(){Nodes=[new(){Bone=N("hair_a")},new()] }]}],Extension=new(){Version=1,Count=1,Payload=[1,2,3,4,0,0,0,0]}};
+ static void Main(){
+ var old=Hair();var body=Body().ToBytes();var raw=old.ToBytes();var copy=(byte[])raw.Clone();string[] bones=["hair_a","hair_b","hair_c","j_kao"];
+ var sum=HairCollision.Inspect(raw,bones);Check(sum.Simulators==1&&sum.Chains==1&&sum.MovingNodes==2,"Only rigged, simulated and unpinned moving nodes selected");
+ Check(HairCollision.BodySupports(body)&&!HairCollision.BodySupports(new PhybFile().ToBytes()),"Verify body anchors before choosing reference");
+ var res=HairCollision.Apply(raw,body,bones,.115f,.008f);var f=PhybFile.Parse(res.Bytes);var s=f.Simulators[0];var c=s.Chains[0];
+ Check(raw.SequenceEqual(copy),"Source physics bytes untouched");Check(res.AddedShapes==5&&res.Simulators==1&&res.Chains==1&&res.MovingNodes==2,"Add torso, shoulders, neck and actual body chest shape");
+ Check(f.Collision.Capsules.Count==4&&f.Collision.Ellipsoids.Count==1&&f.Collision.Spheres.Count==1,"Original collision geometry preserved");
+ Check(f.Collision.Capsules[0].Name.Text=="xk_upper_torso"&&Math.Abs(f.Collision.Capsules[0].Radius-.123f)<.00001f,"Correct capsule radius and clearance");
+ Check(f.Collision.Capsules[1].StartOffset==new Vector3(.03f,0,0)&&Math.Abs(f.Collision.Capsules[1].Radius-.068f)<.00001f,"Use body-native shoulder offset plus padding");
+ Check(s.Collisions.Count==1&&s.Collisions[0].Name.Text=="old_head"&&c.Collisions.Count==6&&c.Collisions[0].Name.Text=="other"&&c.Collisions[0].Type==PhybCollisionType.Inside,"Append chain-local refs, preserve original order and type");
+ Check(c.Collisions.Skip(1).All(q=>q.Type==PhybCollisionType.Outside),"All new shapes are outside only");
+ uint mask=0b1111100;Check(c.Nodes[0].CollisionFlags==1&&c.Nodes[2].CollisionFlags==2,"Root and pinned node flags unchanged");
+ Check(c.Nodes[1].CollisionFlags==(3u|mask)&&c.Nodes[1].ContinuousCollisionFlags==(1u|mask)&&c.Nodes[3].CollisionFlags==mask,"Correct bit offsets; preserve old bits");
+ Check(c.Nodes[3].Radius==.01f&&c.Nodes[3].GravityScale==.8f&&s.Attracts[0].Stiffness==12&&s.Springs[0].CompressStiffness==4&&s.Connectors[0].CollisionFlags==1,"Original forces, springs, links and connector flags intact");
+ Check((s.Flags&PhybSimulatorFlags.ContinuousCollisions)!=0&&s.CollisionLoop==2,"Continuous collision and minimum two collision passes");
+ Check(s.Chains[1].Collisions.Count==0&&f.Simulators[1].Chains[0].Collisions.Count==0,"Unrelated and non-simulating chains untouched");
+ Check(f.Extension!.Payload.SequenceEqual(old.Extension!.Payload)&&f.Extension.Count==old.Extension.Count&&f.ToBytes().SequenceEqual(res.Bytes),"Extension payload preserved; native output round-trips exactly");
+ var discrete=PhybFile.Parse(HairCollision.Apply(raw,body,bones,.10f,.0f,false).Bytes).Simulators[0];Check((discrete.Flags&PhybSimulatorFlags.ContinuousCollisions)==0&&discrete.Chains[0].Nodes[1].ContinuousCollisionFlags==1,"Optional continuous impact leaves old continuous bits intact");
+ Reject(()=>HairCollision.Apply(res.Bytes,body,bones,.115f,.008f),"Refuse to stack duplicate XIVKit collider patches");
+ Reject(()=>HairCollision.Apply(raw,body,["j_kao"],.115f,.008f),"Refuse rigid/unmatched hair");Reject(()=>HairCollision.Apply(raw,new PhybFile().ToBytes(),bones,.115f,.008f),"Refuse unavailable torso anchors");
+ Reject(()=>HairCollision.Apply(raw,body,bones,float.NaN,.008f),"Reject invalid sizing");Reject(()=>HairCollision.Apply(raw,body,bones,.5f,.008f),"Reject oversized collider");Reject(()=>HairCollision.Apply(raw[..20],body,bones,.115f,.008f),"Reject malformed physics");
+ var packed=Hair();for(int i=0;i<30;i++)packed.Simulators[0].Chains[0].Collisions.Add(new(){Name=N("filled"+i)});Reject(()=>HairCollision.Apply(packed.ToBytes(),body,bones,.115f,.008f),"Reject full collision bit table");
+ var weird=Hair();weird.Simulators[0].Chains[0].Nodes[1].CollisionFlags=0x40;Reject(()=>HairCollision.Apply(weird.ToBytes(),body,bones,.115f,.008f),"Do not reinterpret pre-existing unassigned flags");
+ Check(HairCollision.IsHairPhysics("chara/human/c0801/skeleton/hair/h0114/phy_c0801h0114.phyb")&&!HairCollision.IsHairPhysics("chara/human/c0801/skeleton/base/b0001/phy_c0801b0001.phyb")&&!HairCollision.IsHairPhysics("chara/human/c0801/skeleton/hair/h0114/phy_c0201h0114.phyb"),"Exact hair physics path validation");
+ Check(HairCollision.IsHairModel("chara/human/c0801/obj/hair/h0114/model/c0801h0114_hir.mdl")&&!HairCollision.IsHairModel("chara/human/c0801/obj/face/f0001/model/c0801f0001_fac.mdl"),"Exact hair model path validation");
+ var dir=Path.Combine(Path.GetTempPath(),"XIVKitHairTests-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(dir);try{
+  var file=Path.Combine(dir,"Local.pmp");string key="chara/human/c0801/skeleton/hair/h0114/phy_c0801h0114.phyb";HairCollision.Export(key,res.Bytes,file);using var zip=ZipFile.OpenRead(file);
+  Check(zip.Entries.Count==3,"PMP contains only manifest, redirect and physics file");using var doc=JsonDocument.Parse(zip.GetEntry("default_mod.json")!.Open());Check(doc.RootElement.GetProperty("Files").GetProperty(key).GetString()=="physics/hair.phyb","PMP maps exact hair resource");using var entry=zip.GetEntry("physics/hair.phyb")!.Open();using var ms=new MemoryStream();entry.CopyTo(ms);Check(res.Bytes.SequenceEqual(ms.ToArray()),"PMP byte-identical to preview");
+  Reject(()=>HairCollision.Export("chara/human/c0801/skeleton/base/b0001/phy_c0801b0001.phyb",res.Bytes,Path.Combine(dir,"bad.pmp")),"Refuse body physics export");
+ }finally{foreach(var p in Directory.EnumerateFiles(dir))File.Delete(p);Directory.Delete(dir,false);}
+ Console.WriteLine($"Hair Collision: {checks} offline checks passed.");
+ }
+}

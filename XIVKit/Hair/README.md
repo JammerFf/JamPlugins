@@ -1,0 +1,13 @@
+# Hair Collision (prototype)
+
+Enable the optional Hair Collision feature in `/xivkit`, then open `/xivkit hair`. Scan the current hair; Preview on character; look up, turn and walk to compare. Clear preview or close the feature to restore the original. Save a local PMP only if the preview helps; keep the original hair and body mods enabled and import the physics-only PMP at a higher priority. The preview is never written to the source mod. Shared collections require explicit opt-in; pause appearance sync before previewing. The prototype is disabled by default and has no hooks or background processing without a preview.
+
+## What changes
+
+The active hair MDL's native bone-name table and the active hair and base-body PHyb paths are detected from Penumbra's resource tree. No ID or hairstyle is guessed. Only a supported current-version, byte-exact round-trippable physics file with a moving chain matching a hair-model bone can be edited. The prototype appends outside-only collisions to free chain-local slots, preserving all old bits and references, animation, roots, pinned nodes, springs, mesh, UV, textures and simulation layout. New shapes include an approximate upper-spine capsule, compatible source-body shoulder/neck capsules and unique breast ellipsoids if defined. The default upper torso radius is 11.5cm and clearance 8mm. Collision loop floor 2, continuous collision optional (default on). No shape or simulator is removed. EPHB payload remains unchanged.
+
+If a modified body PHyb lacks the expected anchors, the stock collision reference for the exact loaded base path is used and disclosed in the window. An already-applied XIVKit hair collision patch must be disabled before scanning again. The body geometry is NOT a per-character mesh fit; adjust torso radius and clearance under Advanced options. Very wide/custom or rigid hairstyles may still clip or float. Existing animation/physics may restrict movement; the preview cannot invent a new skeleton or solve all intersections. It does not fix body hair textures or cloth clipping. This is native physics data, not a per-frame runtime hook. Penumbra reload/redraw and in-game motion testing are necessary before declaring compatibility. Files with no usable simulated bones, malformed or unfamiliar formats, ambiguous resource paths or unavailable body anchors are refused safely.
+
+## Attribution
+
+PhybFile.cs is adapted from GPL-3.0-or-later XIV Instant Edit, revision c160d233d81161f842aa01862fe9fec624d34e62. See THIRD-PARTY-NOTICES.md. No user or game model, physics data, character name or mod asset is distributed in the plugin.

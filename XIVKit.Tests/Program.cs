@@ -11,6 +11,11 @@ void Check<T>(T actual, T expected)
 
 Check(Routes.Parse(""), new Request(Route.Panel));
 Check(Routes.Parse("overlay"), new Request(Route.OverlayPanel));
+Check(Routes.Parse("hair"), new Request(Route.HairPanel));
+Check(Routes.Parse(" HAIR "), new Request(Route.HairPanel));
+Check(Routes.Parse("hair invalid"), new Request(Route.Help));
+Check(Routes.CanRun(Route.HairPanel, false), true);
+Check(CommandReference.Sections.Any(s => s.Name == "Hair Collision (prototype)" && s.Entries.Any(e => e.Command == "/xivkit hair")), true);
 Check(Routes.Parse("seam"), new Request(Route.SeamPanel));
 Check(Routes.Parse(" SEAM "), new Request(Route.SeamPanel));
 Check(Routes.Parse("seam invalid"), new Request(Route.Help));
@@ -173,7 +178,7 @@ Check(CommandReference.IsHelpRequest("  HELP "), true);
 Check(CommandReference.IsHelpRequest("housing help"), false);
 Check(CommandReference.IsHelpRequest("help extra"), false);
 var helpLines = CommandReference.ChatLines().ToArray();
-Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity, Overlay Tool, Seam Fix (testing)");
+Check(string.Join(", ", CommandReference.Sections.Select(section => section.Name)), "General, Housing, Room mates, Guest Remote, Friend List, Zone Quantity, Overlay Tool, Hair Collision (prototype), Seam Fix (testing)");
 Check(helpLines[0], "General");
 Check(helpLines.Contains("Housing"), true);
 Check(helpLines.Contains("Room mates"), true);

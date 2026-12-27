@@ -33,3 +33,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 This program is distributed WITHOUT ANY WARRANTY; see GPLv3 for details. FFXIV and the referenced plugins are independent projects.
+
+Hair/PhybFile.cs adapted from [XIV Instant Edit](https://github.com/link-0402/XIV-Instant-Edit), commit c160d233d81161f842aa01862fe9fec624d34e62, by link-0402 and contributors (GPL-3.0-or-later). Native physics reader/writer retained; namespace and attribution adjusted. XIVKit's hair collision patch is independent, uses only local resources and public Penumbra IPC, and has no additional runtime dependency.

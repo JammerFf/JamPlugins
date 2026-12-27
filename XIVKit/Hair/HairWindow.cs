@@ -1,0 +1,207 @@
+using System.Numerics;
+using System.Security.Cryptography;
+using Dalamud.Bindings.ImGui;
+using Dalamud.Interface.ImGuiFileDialog;
+using Dalamud.Plugin;
+using Dalamud.Plugin.Ipc;
+using Dalamud.Plugin.Services;
+using JamsOverlayTool;
+
+namespace JTweaks.Hair;
+
+internal sealed class HairWindow : IDisposable
+{
+    const string Tag="XIVKit.HairCollision.PrivatePreview";
+    const int Priority=100020;
+    readonly IFramework framework;
+    readonly IObjectTable objects;
+    readonly IDataManager data;
+    readonly IPluginLog log;
+    readonly ICallGateSubscriber<bool> enabled;
+    readonly ICallGateSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]> resources;
+    readonly ICallGateSubscriber<int,(bool ObjectValid,bool IndividualSet,(Guid Id,string Name) EffectiveCollection)> collection;
+    readonly ICallGateSubscriber<byte,(Guid Id,string Name)?> getCollection;
+    readonly ICallGateSubscriber<string,string> resolve;
+    readonly ICallGateSubscriber<string,Guid,Dictionary<string,string>,string,int,int> add;
+    readonly ICallGateSubscriber<string,Guid,int,int> remove;
+    readonly ICallGateSubscriber<int,int,object> redraw;
+    readonly FileDialogManager dialogs=new();
+    readonly CancellationTokenSource lifetime=new();
+    readonly string workspace;
+    bool open,busy,disposed,allowShared,continuous=true;
+    float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding;
+    string status="Scan your current hairstyle.";
+    record Snapshot(ushort Player,ulong ObjectId,Guid Collection,string Hair,string Body,string Model,string HairSource,string BodySource,string ModelSource);
+    record Scan(Snapshot Snapshot,HairCollision.Summary Summary,string HairHash,string BodyHash,string ModelHash,string ReferenceHash,bool StockBody);
+    Scan? scanned;
+    Guid? active;
+    Snapshot? previewSnapshot;
+    string? previewFile;
+    byte[]? previewBytes;
+    long lastCheck;
+    internal bool Busy=>busy;
+
+    public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IDataManager data,IPluginLog log)
+    {
+        this.framework=framework;this.objects=objects;this.data=data;this.log=log;
+        enabled=pi.GetIpcSubscriber<bool>("Penumbra.GetEnabledState");
+        resources=pi.GetIpcSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]>("Penumbra.GetGameObjectResourcePaths.V5");
+        collection=pi.GetIpcSubscriber<int,(bool,bool,(Guid,string))>("Penumbra.GetCollectionForObject.V5");
+        getCollection=pi.GetIpcSubscriber<byte,(Guid,string)?>("Penumbra.GetCollection");
+        resolve=pi.GetIpcSubscriber<string,string>("Penumbra.ResolvePlayerPath");
+        add=pi.GetIpcSubscriber<string,Guid,Dictionary<string,string>,string,int,int>("Penumbra.AddTemporaryMod.V5");
+        remove=pi.GetIpcSubscriber<string,Guid,int,int>("Penumbra.RemoveTemporaryMod.V5");
+        redraw=pi.GetIpcSubscriber<int,int,object>("Penumbra.RedrawObject.V5");
+        workspace=Path.Combine(pi.GetPluginConfigDirectory(),"hair-collision-preview",Guid.NewGuid().ToString("N"));
+    }
+    void Alive()=>lifetime.Token.ThrowIfCancellationRequested();
+    Snapshot Capture(bool preview=false)
+    {
+        Alive();if(!enabled.InvokeFunc())throw new InvalidOperationException("Enable Penumbra first.");
+        var p=objects.LocalPlayer??throw new InvalidOperationException("Log in on the character to test.");
+        var c=collection.InvokeFunc(p.ObjectIndex);
+        var id=preview?OverlayEngine.ValidatePreviewCollection(c.ObjectValid,c.EffectiveCollection.Id,getCollection.InvokeFunc(224)?.Id,getCollection.InvokeFunc(0)?.Id,c.IndividualSet,allowShared):c.ObjectValid?c.EffectiveCollection.Id:Guid.Empty;
+        if(id==Guid.Empty)throw new InvalidOperationException("No active collection.");
+        var loaded=resources.InvokeFunc(new[]{p.ObjectIndex}).FirstOrDefault()??new();
+        var paths=loaded.Values.SelectMany(x=>x).Distinct(StringComparer.Ordinal).ToArray();
+        string One(Func<string,bool> test,string missing){var hit=paths.Where(test).ToArray();if(hit.Length!=1)throw new InvalidOperationException(hit.Length==0?missing:"More than one matching resource is loaded. Close GPose or remove headgear and scan again.");return hit[0];}
+        var model=One(HairCollision.IsHairModel,"No active hair model detected. Show your hair and scan again.");
+        var hair=One(HairCollision.IsHairPhysics,"No loaded hair physics detected. This hair may be rigid or have no physics rig; a mesh/rig edit would be required.");
+        var body=One(HairCollision.IsBodyPhysics,"No loaded body physics detected. Enable normal character movement and scan again.");
+        string Source(string path)
+        {
+            string Normalize(string x)=>Path.IsPathFullyQualified(x)?x:x.Replace('\\','/');
+            var actual=resolve.InvokeFunc(path);
+            if(!string.IsNullOrEmpty(actual)){
+                var normalized=Normalize(actual);if(normalized!=path)return normalized;
+                // A game resource can be shared across races. Only accept one observed alternate game path,
+                // never a stale physical path remaining in the resource tree immediately after a redraw.
+                var shared=loaded.Where(x=>x.Value.Contains(path)).Select(x=>Normalize(x.Key)).Where(x=>x!=path&&!Path.IsPathFullyQualified(x)&&(HairCollision.IsHairModel(x)||HairCollision.IsHairPhysics(x)||HairCollision.IsBodyPhysics(x))).Distinct(StringComparer.Ordinal).ToArray();
+                return shared.Length==1?shared[0]:path;
+            }
+            var alternatives=loaded.Where(x=>x.Value.Contains(path)).Select(x=>Normalize(x.Key)).Where(x=>x!=path&&(Path.IsPathFullyQualified(x)||HairCollision.IsHairModel(x)||HairCollision.IsHairPhysics(x)||HairCollision.IsBodyPhysics(x))).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if(alternatives.Length>1)throw new InvalidOperationException("Ambiguous loaded resource. Scan again.");return alternatives.Length==1?alternatives[0]:path;
+        }
+        return new(p.ObjectIndex,(ulong)p.GameObjectId,id,hair,body,model,Source(hair),Source(body),Source(model));
+    }
+    static string Hash(byte[] bytes)=>Convert.ToHexString(SHA256.HashData(bytes));
+    async Task<byte[]> Read(string path,string source,int max)
+    {
+        Alive();byte[] bytes;
+        if(Path.IsPathFullyQualified(source)){
+            if(source.StartsWith(@"\\")||!source.EndsWith(Path.GetExtension(path),StringComparison.OrdinalIgnoreCase)||new DriveInfo(Path.GetPathRoot(source)!).DriveType==DriveType.Network)throw new InvalidDataException("Resource is not a supported local file.");
+            for(FileSystemInfo? e=new FileInfo(source);e!=null;e=e switch{FileInfo f=>f.Directory,DirectoryInfo d=>d.Parent,_=>null}) if((e.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked resources are unsupported.");
+            long length=new FileInfo(source).Length;if(length<=0||length>max)throw new InvalidDataException("Unsupported resource size.");bytes=await File.ReadAllBytesAsync(source,lifetime.Token).ConfigureAwait(false);
+        }else{
+            if(!(HairCollision.IsHairPhysics(source)||HairCollision.IsBodyPhysics(source)||HairCollision.IsHairModel(source))||Path.GetExtension(source)!=Path.GetExtension(path))throw new InvalidDataException("Unexpected game resource path.");
+            bytes=await framework.RunOnFrameworkThread(()=>data.GetFile(source)?.Data??throw new FileNotFoundException("Couldn't read the active game resource."));
+        }
+        if(bytes.Length<=0||bytes.Length>max)throw new InvalidDataException("Unsupported resource size.");return bytes;
+    }
+    async Task<(byte[] hair,byte[] body,byte[] model)> ReadAll(Snapshot s)=>(await Read(s.Hair,s.HairSource,16*1024*1024),await Read(s.Body,s.BodySource,16*1024*1024),await Read(s.Model,s.ModelSource,64*1024*1024));
+    async Task<(byte[] Reference,bool Stock)> BodyReference(Snapshot s,byte[] body)
+    {
+        if(HairCollision.BodySupports(body))return(body,false);
+        // If a body physics mod removes the collision templates, only try the unmodified copy of the exact loaded base resource.
+        if(s.BodySource!=s.Body){var vanilla=await Read(s.Body,s.Body,16*1024*1024);if(HairCollision.BodySupports(vanilla))return(vanilla,true);}
+        throw new InvalidDataException("Body physics has no compatible torso anchors.");
+    }
+    void Run(Func<Task> work)
+    {
+        if(busy||disposed)return;busy=true;
+        _=Task.Run(async()=>{
+            try{await work();}catch(OperationCanceledException){}catch(Exception e){if(!disposed)await framework.RunOnFrameworkThread(()=>status=e is InvalidDataException or InvalidOperationException or IOException?e.Message:"Couldn't complete hair collision preview. Check Penumbra and scan again.");log.Warning("Hair collision failed ({Type}).",e.GetType().Name);}
+            finally{if(!disposed)try{await framework.RunOnFrameworkThread(()=>busy=false);}catch{} }
+        });
+    }
+    void StartScan()
+    {
+        scanned=null;status="Scanning hair model and physics...";
+        Run(async()=>{
+            await framework.RunOnFrameworkThread(Clear);
+            var s=await framework.RunOnFrameworkThread(()=>Capture());var (h,b,m)=await ReadAll(s);var names=HairCollision.ModelBones(m);var summary=HairCollision.Inspect(h,names);
+            // Validate that a complete prospective patch is feasible in this file before offering preview.
+            byte[] reference=b;bool stock=false;
+            if(summary.MovingNodes>0){(reference,stock)=await BodyReference(s,b);_=HairCollision.Apply(h,reference,names,HairCollision.DefaultRadius,HairCollision.DefaultPadding,true);}
+            var found=new Scan(s,summary,Hash(h),Hash(b),Hash(m),Hash(reference),stock);
+            await framework.RunOnFrameworkThread(()=>{Alive();if(Capture()!=s)throw new InvalidOperationException("Hair or collection changed during scan. Scan again.");scanned=found;status=summary.MovingNodes>0?$"Ready: {summary.Chains} compatible moving hair chain(s), {summary.MovingNodes} free nodes.":"This hair is not driven by compatible physics bones. A mesh/rig edit is required.";});
+        });
+    }
+    void Preview()
+    {
+        if(scanned is not { } old||old.Summary.MovingNodes==0)return;float r=radius,p=padding;bool smooth=continuous;status="Building temporary hair collision preview...";
+        Run(async()=>{
+            await framework.RunOnFrameworkThread(Clear);var s=await framework.RunOnFrameworkThread(()=>Capture(true));if(s!=old.Snapshot)throw new InvalidOperationException("Hair, body or collection changed. Scan again.");
+            var (h,b,m)=await ReadAll(s);if(Hash(h)!=old.HairHash||Hash(b)!=old.BodyHash||Hash(m)!=old.ModelHash)throw new InvalidOperationException("Hair or body assets changed. Scan again.");
+            var (reference,stock)=await BodyReference(s,b);if(stock!=old.StockBody||Hash(reference)!=old.ReferenceHash)throw new InvalidOperationException("Body collision reference changed. Scan again.");
+            var result=HairCollision.Apply(h,reference,HairCollision.ModelBones(m),r,p,smooth);
+            Directory.CreateDirectory(workspace);string file=Path.Combine(workspace,Guid.NewGuid().ToString("N")+".phyb");bool retained=false;
+            try{
+                await File.WriteAllBytesAsync(file,result.Bytes,lifetime.Token);Alive();
+                await framework.RunOnFrameworkThread(()=>{
+                    Alive();var now=Capture(true);if(now!=s)throw new InvalidOperationException("Hair or collection changed. Scan again.");
+                    int ec=add.InvokeFunc(Tag,s.Collection,new Dictionary<string,string>{{s.Hair,file}},string.Empty,Priority);
+                    if(ec!=0)throw new InvalidOperationException("Penumbra declined the hair preview: "+ec);
+                    active=s.Collection;previewSnapshot=s;previewFile=file;previewBytes=result.Bytes;retained=true;lastCheck=Environment.TickCount64;
+                    try{if(!string.Equals(resolve.InvokeFunc(s.Hair),file,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Penumbra did not resolve the temporary physics file. Clear competing previews and retry.");redraw.InvokeAction(s.Player,0);status=$"Preview registered: {result.AddedShapes} torso/shoulder collision shapes, {result.MovingNodes} moving nodes. Look up and compare while moving.";}
+                    catch{Clear();throw;}
+                });
+            }finally{if(!retained)Retire(file);}
+        });
+    }
+    void Retire(string file)
+    {
+        if(Path.GetDirectoryName(file)!=workspace)return;
+        _=Task.Run(async()=>{await Task.Delay(4000);try{if(File.Exists(file)&&(File.GetAttributes(file)&FileAttributes.ReparsePoint)==0)File.Delete(file);}catch(IOException){}catch(UnauthorizedAccessException){}});
+    }
+    void Clear()
+    {
+        if(active is not Guid id)return;
+        int code=remove.InvokeFunc(Tag,id,Priority);if(code is not (0 or 1 or 2 or 3))throw new InvalidOperationException("Penumbra couldn't remove the preview. Retry Clear or restart Penumbra.");
+        var file=previewFile;active=null;previewSnapshot=null;previewFile=null;previewBytes=null;
+        try{if(objects.LocalPlayer is { } p)redraw.InvokeAction(p.ObjectIndex,0);}finally{if(file!=null)Retire(file);}
+    }
+    bool StillActive()
+    {
+        if(active is not Guid id||previewSnapshot is not { } s||previewFile is not string file)return false;
+        var p=objects.LocalPlayer;
+        if(p is null||(ulong)p.GameObjectId!=s.ObjectId||p.ObjectIndex!=s.Player||collection.InvokeFunc(p.ObjectIndex).EffectiveCollection.Id!=id||!string.Equals(resolve.InvokeFunc(s.Hair),file,StringComparison.OrdinalIgnoreCase))return false;
+        // A hair switch can leave the old redirect valid in the collection; inspect the actual loaded paths as well.
+        try{var now=Capture();return now.Hair==s.Hair&&now.Body==s.Body&&now.Model==s.Model&&now.BodySource==s.BodySource&&now.ModelSource==s.ModelSource;}catch(InvalidOperationException){return false;}
+    }
+    void Save(string path)
+    {
+        if(previewSnapshot is not { } s||previewBytes is not { } bytes)return;
+        Run(async()=>{bool current=await framework.RunOnFrameworkThread(StillActive);if(!current)throw new InvalidOperationException("The preview changed; scan again before exporting.");HairCollision.Export(s.Hair,bytes,path);await framework.RunOnFrameworkThread(()=>status="Saved the displayed physics as a local PMP. Keep your original hair/body mods enabled; import this at higher priority.");});
+    }
+    internal bool TryClose(){if(busy){status="Wait for the current job.";return false;}try{Clear();open=false;dialogs.Reset();scanned=null;return true;}catch(Exception e){status=e.Message;return false;}}
+    internal void Toggle(){if(open)TryClose();else if(!disposed){open=true;StartScan();}}
+    internal void Draw()
+    {
+        if(disposed||!open)return;
+        if(active is not null&&!busy&&Environment.TickCount64-lastCheck>3000){lastCheck=Environment.TickCount64;try{if(!StillActive()){Clear();scanned=null;status="Preview cleared because character, collection or physics resolution changed. Scan again.";}}catch{status="Couldn't verify preview. Clear it manually before switching character.";}}
+        bool show=true;ImGui.SetNextWindowSize(new Vector2(510,330),ImGuiCond.FirstUseEver);
+        if(ImGui.Begin("Hair Collision (prototype)##XIVKitHair",ref show)){
+            ImGui.TextWrapped("Experimental native hair physics. Scan the current hairstyle, preview, then look upward and turn your head. Rigid hair may need different weights or a custom rig.");
+            ImGui.BeginDisabled(busy);if(ImGui.Button("Scan hair"))StartScan();
+            if(scanned is { } scan){
+                ImGui.TextWrapped($"Detected {scan.Summary.Chains} rigged chain(s), {scan.Summary.MovingNodes} movable nodes.");
+                if(scan.StockBody)ImGui.TextWrapped("Using the stock body collision template because your active body physics lacks compatible anchors. Adjust clearance as needed.");
+                ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
+                ImGui.BeginDisabled(scan.Summary.MovingNodes==0);if(ImGui.Button("Preview on character"))Preview();ImGui.EndDisabled();
+                ImGui.SameLine();ImGui.BeginDisabled(active is null);if(ImGui.Button("Save local .pmp"))dialogs.SaveFileDialog("Save displayed hair preview",".pmp","Hair Collision Fix",".pmp",(ok,p)=>{if(ok)Save(p);});ImGui.EndDisabled();
+                if(ImGui.CollapsingHeader("Advanced options")){
+                    ImGui.TextDisabled(Path.GetFileName(scan.Snapshot.Hair));ImGui.TextWrapped($"Existing torso-related shapes in hair physics: {scan.Summary.ExistingTorsoShapes}.");
+                    ImGui.SliderFloat("Torso radius (m)",ref radius,.06f,.20f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.SliderFloat("Extra clearance (m)",ref padding,0,.04f,"%.3f",ImGuiSliderFlags.AlwaysClamp);
+                    ImGui.Checkbox("Continuous collision",ref continuous);
+                    if(ImGui.Button("Reset recommended settings")){radius=HairCollision.DefaultRadius;padding=HairCollision.DefaultPadding;continuous=true;}
+                    ImGui.TextWrapped("Torso is an approximate capsule. Shoulder and neck shapes use the active body physics where compatible. Too much clearance can make hair float; try a smaller radius.");
+                }
+            }
+            if(active is not null&&ImGui.Button("Clear preview"))Run(async()=>await framework.RunOnFrameworkThread(()=>{Clear();status="Original hair physics restored.";}));
+            ImGui.EndDisabled();ImGui.TextWrapped(status);ImGui.TextDisabled("Pause appearance sync. Rescan after changing hair or body.");dialogs.Draw();
+        }ImGui.End();if(!show)TryClose();
+    }
+    public void Dispose(){if(disposed)return;disposed=true;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}}
+}

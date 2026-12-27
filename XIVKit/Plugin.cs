@@ -12,6 +12,7 @@ using JTweaks.Display;
 using JamsPoseTool;
 using JamsOverlayTool;
 using JTweaks.Seam;
+using JTweaks.Hair;
 
 namespace JTweaks;
 
@@ -29,6 +30,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ZoneQuantityWindow zoneQuantity;
     private SeamWindow? seamWindow;
     private readonly Func<SeamWindow> createSeamWindow;
+    private HairWindow? hairWindow;
+    private readonly Func<HairWindow> createHairWindow;
     private PoseWindow? poseWindow;
     private readonly Func<PoseWindow> createPoseWindow;
     private OverlayWindow? overlayWindow;
@@ -68,6 +71,7 @@ public sealed class Plugin : IDalamudPlugin
         createPoseWindow = () => new PoseWindow(pluginInterface, framework, data, scanner, client, objects, configuration, SaveSettings);
         createOverlayWindow = () => new OverlayWindow(pluginInterface, framework, objects, data, textures, log);
         createSeamWindow = () => new SeamWindow(pluginInterface, framework, objects, data, log);
+        createHairWindow = () => new HairWindow(pluginInterface, framework, objects, data, log);
         guestRemoteProfiles = GuestRemoteProfiles.Load(configuration.GuestRemotes,
             configuration.GuestRemoteTells, configuration.GuestRemoteUseShared, configuration.GuestRemoteShared);
         configuration.GuestRemotes = guestRemoteProfiles;
@@ -134,6 +138,7 @@ public sealed class Plugin : IDalamudPlugin
             case Route.ZoneQuantityPanel: zoneQuantity.Toggle(); break;
             case Route.OverlayPanel: OpenOverlay(); break;
             case Route.SeamPanel: OpenSeam(); break;
+            case Route.HairPanel: OpenHair(); break;
             case Route.HousingPanel: TogglePanel(); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
@@ -440,6 +445,13 @@ public sealed class Plugin : IDalamudPlugin
         overlayCommand = null;
     }
 
+    private void OpenHair()
+    {
+        if (!configuration.HairCollisionEnabled) { Print("Enable Hair Collision (prototype) in /xivkit first."); return; }
+        try { (hairWindow ??= createHairWindow()).Toggle(); }
+        catch (Exception ex) { log.Warning("Hair Collision unavailable ({Type}).", ex.GetType().Name); Print("Could not open Hair Collision."); }
+    }
+
     private void OpenSeam()
     {
         if (!configuration.SeamFixEnabled) { Print("Enable Seam Fix (testing) in /xivkit first."); return; }
@@ -595,6 +607,23 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Button("Open##SeamFix")) OpenSeam();
         ImGui.EndDisabled();
         DrawFeatureDescription("Match face and body neck textures, preview and save a local PMP. Requires Penumbra. (/xivkit seam)");
+        ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
+        bool hairEnabled = configuration.HairCollisionEnabled;
+        ImGui.BeginDisabled(hairWindow?.Busy == true);
+        if (ImGui.Checkbox("Hair Collision (prototype)", ref hairEnabled))
+        {
+            if (hairEnabled || hairWindow is null || hairWindow.TryClose())
+            {
+                configuration.HairCollisionEnabled = hairEnabled;
+                if (!hairEnabled) { hairWindow?.Dispose(); hairWindow = null; }
+                SaveSettings();
+            }
+        }
+        ImGui.EndDisabled(); ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.HairCollisionEnabled);
+        if (ImGui.Button("Open##HairCollision")) OpenHair();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("Preview experimental torso collision for rigged hair, then export a local PMP. Requires Penumbra. (/xivkit hair)");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -656,6 +685,7 @@ public sealed class Plugin : IDalamudPlugin
         zoneQuantity.Draw();
         if (configuration.PoseToolEnabled) poseWindow?.Draw();
         if (configuration.SeamFixEnabled) seamWindow?.Draw();
+        if (configuration.HairCollisionEnabled) hairWindow?.Draw();
         if (configuration.OverlayToolEnabled && overlayWindow is not null)
         {
             if (standaloneOverlayLoaded)
@@ -709,6 +739,7 @@ public sealed class Plugin : IDalamudPlugin
         UnregisterOverlayCommand();
         overlayWindow?.Dispose();
         seamWindow?.Dispose();
+        hairWindow?.Dispose();
         poseWindow?.Dispose();
         zoneQuantity.Dispose();
         friends.Dispose();
@@ -726,6 +757,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public bool PoseToolEnabled { get; set; } = false;
     public bool OverlayToolEnabled { get; set; } = false;
     public bool SeamFixEnabled { get; set; } = false;
+    public bool HairCollisionEnabled { get; set; } = false;
     public string PoseImportFolder { get; set; } = "";
     public string PoseExportFolder { get; set; } = "";
     public bool GuestRemoteEnabled { get; set; }
