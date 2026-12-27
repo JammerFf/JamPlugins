@@ -58,6 +58,8 @@ internal sealed unsafe class HairLivePreview : IDisposable
     HashSet<string> affectedSampleNames=new(StringComparer.Ordinal);
     HairMeshClearance.BoundSample[] parentWeighted=[];
     HairPoseSolver.PoseFrame? neutralHead,neutralTorso;
+    readonly Dictionary<int,string> redRoots=new();
+    readonly Dictionary<int,int> redDescendants=new();
 
     readonly record struct PoseIdentity(nint Pose,nint Skeleton,nint Bones,nint Parents,nint Model,int Count);
     readonly record struct Identity(nint Actor,nint Draw,nint Skeleton,nint Partials,int Count,int HairPartial,PoseIdentity Body,PoseIdentity Hair);
@@ -249,7 +251,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
         if(hairALift is not null)BindHairA(skeleton,body,hair,modelBones??[]);
         identity=new(actor,(nint)draw,(nint)skeleton,(nint)skeleton->PartialSkeletons,count,hairPartial,bodyPose,hairPose);
         if(hairALift is { } parentMode){
-            if(parentMode.Combine){try{var cache=new Dictionary<int,HairPoseSolver.PoseFrame>();if(bodyIndices.TryGetValue("j_kao",out int hi)&&bodyIndices.TryGetValue("j_sebo_c",out int ti)){neutralHead=Reference(body,hi,cache,0);neutralTorso=Reference(body,ti,cache,0);}}catch(InvalidOperationException){neutralHead=neutralTorso=null;}}
+            if(parentMode.Combine){
+                try{if(bodyIndices.TryGetValue("j_kao",out int hi)&&bodyIndices.TryGetValue("j_sebo_c",out int ti)){neutralHead=new(Vector3.Zero,ReferenceRotation(body,hi));neutralTorso=new(Vector3.Zero,ReferenceRotation(body,ti));}}catch(InvalidOperationException){neutralHead=neutralTorso=null;}
+                if(parentMode.RedOnly){if(neutralHead is null||neutralTorso is null)throw new InvalidOperationException("Neutral head/torso rotations could not be verified for red-axis correction.");BindRedRoots(hair);}
+            }
             if(parentMode.Auto)BindParentSamples(body,hair,meshSamples??[]);
         }else if(meshSamples is { }){
             var rest=ReferenceFrames(body,hair);
@@ -276,6 +281,23 @@ internal sealed unsafe class HairLivePreview : IDisposable
         foreach(int b in hairADescendants)bodyIndices[names[b]]=b;
         var roots=hairAConnections.Select(c=>c.Hair).ToHashSet();
         foreach(int i in hairIndices.Values){int x=i,depth=0;while(x>=0&&!roots.Contains(x)){if(x>=hair->Skeleton->Bones.Length||++depth>hair->Skeleton->Bones.Length)throw new InvalidOperationException("Hair attachment hierarchy changed.");x=hair->Skeleton->ParentIndices[x];}if(x>=0)liftedHairIndices.Add(i);}
+    }
+
+    static Quaternion ReferenceRotation(hkaPose* pose,int index)
+    {
+        var ancestry=new List<Quaternion>();int count=pose->Skeleton->Bones.Length;
+        if(pose->Skeleton->ReferencePose.Data==null||pose->Skeleton->ReferencePose.Length!=count)throw new InvalidOperationException("Reference rotations unavailable.");
+        while(index>=0){if(index>=count||ancestry.Count>=128)throw new InvalidOperationException("Invalid reference ancestry.");var q=Rotation(pose->Skeleton->ReferencePose[index]);if(!Finite(q)||q.LengthSquared() is <.98f or >1.02f)throw new InvalidOperationException("Invalid reference rotation.");ancestry.Add(Quaternion.Normalize(q));index=pose->Skeleton->ParentIndices[index];}
+        var result=Quaternion.Identity;for(int i=ancestry.Count-1;i>=0;i--)result=Quaternion.Normalize(result*ancestry[i]);return result;
+    }
+    void BindRedRoots(hkaPose* hair)
+    {
+        var names=Enumerable.Range(0,hair->Skeleton->Bones.Length).Select(i=>hair->Skeleton->Bones[i].Name.String??string.Empty).ToArray();
+        var parents=Enumerable.Range(0,names.Length).Select(i=>(int)hair->Skeleton->ParentIndices[i]).ToArray();
+        foreach(var chain in chains){string name=chain.NamedBones[0];if(!hairIndices.TryGetValue(name,out int root))throw new InvalidOperationException("Custom root not found.");var descendants=HairPoseSolver.HairOnlyDescendants(names,parents,root);
+            if(descendants.Length==0||descendants.Any(i=>connections.Any(c=>c.Hair==i)||redDescendants.ContainsKey(i)))throw new InvalidOperationException("Custom root cannot safely propagate to its hair-only subtree. Try the full chain mode.");
+            redRoots[root]=name;foreach(int idx in descendants)redDescendants[idx]=root;
+        }
     }
 
     bool MovesWithHairA(hkaPose* hair,int index){
@@ -582,6 +604,30 @@ internal sealed unsafe class HairLivePreview : IDisposable
         dest->Translation.X=desired.Translation.X;dest->Translation.Y=desired.Translation.Y;dest->Translation.Z=desired.Translation.Z;
         if(!Near(*dest,desired))throw new InvalidOperationException("Hair A translation did not persist at this update stage.");
     }
+    // Undo an owned propagated rotation when building the next frame's clearance samples.
+    // Never infer ownership if the actual root changed since the previous callback.
+    hkQsTransformf UndoRedTransform(int index,hkQsTransformf actual,hkQsTransformf* model)
+    {
+        if(!redDescendants.TryGetValue(index,out int root)||!redRoots.TryGetValue(root,out string? name)||!owned.TryGetValue(name,out var old)||!Near(model[root],old.Written))return actual;
+        if(index==root)return old.Original;
+        var undo=Quaternion.Normalize(Rotation(old.Original)*Quaternion.Conjugate(Quaternion.Normalize(Rotation(old.Written))));
+        var point=Position(old.Original)+Vector3.Transform(Position(actual)-Position(old.Written),undo);var q=Quaternion.Normalize(undo*Rotation(actual));
+        actual.Translation.X=point.X;actual.Translation.Y=point.Y;actual.Translation.Z=point.Z;actual.Rotation.X=q.X;actual.Rotation.Y=q.Y;actual.Rotation.Z=q.Z;actual.Rotation.W=q.W;return actual;
+    }
+    void FrameRedOnly(hkaPose* hair,hkQsTransformf* model,float degrees)
+    {
+        foreach(var (index,name) in redRoots){
+            var current=model[index];if(!Valid(current))throw new InvalidOperationException("Custom hair root transform is invalid.");
+            var baseline=owned.TryGetValue(name,out var prior)&&Near(current,prior.Written)?prior.Original:current;
+            var desired=baseline;Quaternion q=HairPoseSolver.ApplyRedAxis(Rotation(baseline),degrees);
+            desired.Rotation.X=q.X;desired.Rotation.Y=q.Y;desired.Rotation.Z=q.Z;desired.Rotation.W=q.W;
+            if(!Valid(desired)||Math.Abs(Quaternion.Dot(Rotation(desired),Rotation(baseline)))<.63f)throw new InvalidOperationException("Red-axis correction exceeds its rotation bound.");
+            if(!Near(current,desired)){var dest=hair->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.Propagate);if(dest==null||!Near(*dest,current))throw new InvalidOperationException("Custom hair root changed during red-axis update.");owned[name]=new(baseline,desired);dest->Rotation=desired.Rotation;if(!Near(*dest,desired))throw new InvalidOperationException("Red-axis rotation did not persist.");}
+            if(Near(baseline,desired))owned.Remove(name);else owned[name]=new(baseline,desired);
+        }
+        correctedBones=owned.Count;
+    }
+
     void FrameHairA(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
         var current=bodyModel[hairAIndex];if(!Valid(current))throw new InvalidOperationException("Hair A transform is invalid.");
@@ -591,10 +637,10 @@ internal sealed unsafe class HairLivePreview : IDisposable
         Vector3 prior=Position(current)-Position(baseline);
         var frames=new Dictionary<string,HairPoseSolver.PoseFrame>(StringComparer.Ordinal);
         foreach(var (name,index) in bodyIndices){var f=bodyModel[index];if(!Valid(f))throw new InvalidOperationException("Body pose contains unsupported transforms.");var affected=hairADescendants.Contains(index);var scale=hairALift!.Auto&&(affected||name is "j_sebo_a" or "j_sebo_b" or "j_sebo_c" or "j_kubi")?Scale(f):Vector3.One;if(!HairPoseSolver.SupportedScale(scale))throw new InvalidOperationException("Unsupported scaling for automatic Hair A lift; try manual lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affected?prior:Vector3.Zero),Rotation(f)){Scale=scale};}
-        foreach(var (name,index) in hairIndices)if(liftedHairIndices.Contains(index)){var f=hairModel[index];if(!Valid(f)||hairALift!.Auto&&!HairPoseSolver.SupportedScale(Scale(f)))throw new InvalidOperationException("Unsupported hair transform for automatic lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-prior,Rotation(f)){Scale=hairALift!.Auto?Scale(f):Vector3.One};}
+        foreach(var (name,index) in hairIndices)if(liftedHairIndices.Contains(index)){var f=mode.RedOnly?UndoRedTransform(index,hairModel[index],hairModel):hairModel[index];if(!Valid(f)||hairALift!.Auto&&!HairPoseSolver.SupportedScale(Scale(f)))throw new InvalidOperationException("Unsupported hair transform for automatic lift.");frames[name]=new HairPoseSolver.PoseFrame(Position(f)-prior,Rotation(f)){Scale=hairALift!.Auto?Scale(f):Vector3.One};}
         if(mode.Auto){
             foreach(var (name,index) in sampleBodyIndices){var f=bodyModel[index];if(Valid(f)&&HairPoseSolver.SupportedScale(Scale(f)))frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affectedSampleNames.Contains(name)?prior:Vector3.Zero),Rotation(f)){Scale=Scale(f)};}
-            foreach(var (name,index) in sampleHairIndices){var f=hairModel[index];if(owned.TryGetValue(name,out var old)&&Near(f,old.Written))f=old.Original;if(Valid(f)&&HairPoseSolver.SupportedScale(Scale(f)))frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affectedSampleNames.Contains(name)?prior:Vector3.Zero),Rotation(f)){Scale=Scale(f)};}
+            foreach(var (name,index) in sampleHairIndices){var f=mode.RedOnly?UndoRedTransform(index,hairModel[index],hairModel):hairModel[index];if(!mode.RedOnly&&owned.TryGetValue(name,out var old)&&Near(f,old.Written))f=old.Original;if(Valid(f)&&HairPoseSolver.SupportedScale(Scale(f)))frames[name]=new HairPoseSolver.PoseFrame(Position(f)-(affectedSampleNames.Contains(name)?prior:Vector3.Zero),Rotation(f)){Scale=Scale(f)};}
         }
         var points=mode.Auto?HairMeshClearance.SkinWeighted(parentWeighted,frames):[];
         var offset=HairPoseSolver.HairALiftWeighted(frames,chains,settings,mode,points)??throw new InvalidOperationException($"Unable to calculate weighted Hair A lift ({points.Length} valid posed samples). Try manual lift.");
@@ -613,7 +659,13 @@ internal sealed unsafe class HairLivePreview : IDisposable
             // Propagated parent changes translate already-owned custom-chain transforms by the same delta.
             foreach(var name in owned.Keys.ToArray())if(hairIndices.TryGetValue(name,out var ix)&&liftedHairIndices.Contains(ix)){var o=owned[name];owned[name]=new(WithOffset(o.Original,delta),WithOffset(o.Written,delta));}
             Reacquire(out _,out var syncedHair,out var syncedBody,out var syncedHairModel,true);
-            var chainSettings=settings with{Strength=Math.Clamp(mode.ChainStrength,.1f,1f),MaxRootTranslation=Math.Clamp(mode.ChainMove*.45f,0,.09f),MaxChildTranslation=Math.Clamp(mode.ChainMove,0,.20f),MaxRotationDegrees=Math.Clamp(mode.ChainRotation,0,100f),TranslateRoot=true,Rotate=true,FollowAnchors=true,BackHug=true};
+            if(mode.RedOnly){
+                float angle=HairPoseSolver.RedAxisHeadTurn(frames,chains,neutralHead!.Value,neutralTorso!.Value,Math.Clamp(mode.ChainStrength,.1f,1f),Math.Clamp(mode.ChainRotation,0,100f),mode.ReverseRed,mode.SuppressProne)??throw new InvalidOperationException("Unable to resolve head turn relative to the posed torso.");
+                FrameRedOnly(syncedHair,syncedHairModel,angle);
+                correctedBones+=parentCount;status=$"{stage}: Hair A {offset.Length()*100f:F1} cm ({(mode.Auto?$"auto, {points.Length} samples":"manual")}); local red/X {angle:+0.0;-0.0;0.0} deg, {owned.Count} root(s).";return;
+            }
+            float poseFactor=mode.SuppressProne&&frames.TryGetValue("j_sebo_c",out var upperFrame)&&frames.TryGetValue("j_sebo_b",out var lowerFrame)?HairPoseSolver.UprightChainFactor(upperFrame.Position-lowerFrame.Position):1;
+            var chainSettings=settings with{Strength=Math.Clamp(mode.ChainStrength,.1f,1f)*poseFactor,MaxRootTranslation=Math.Clamp(mode.ChainMove*.45f,0,.09f),MaxChildTranslation=Math.Clamp(mode.ChainMove,0,.20f),MaxRotationDegrees=Math.Clamp(mode.ChainRotation,0,100f),TranslateRoot=true,Rotate=true,FollowAnchors=true,BackHug=true};
             Quaternion twist=Quaternion.Identity;
             if(neutralHead is { } hRest&&neutralTorso is { } tRest&&frames.TryGetValue("j_kao",out var hNow)&&frames.TryGetValue("j_sebo_c",out var tNow)&&frames.TryGetValue("j_sebo_b",out var lower))twist=HairPoseSolver.CounterHeadTwist(hNow,hRest,tNow,tRest,tNow.Position-lower.Position,chainSettings.Strength,chainSettings.MaxRotationDegrees);
             FrameChain(syncedHair,syncedBody,syncedHairModel,chainSettings,twist);
@@ -671,7 +723,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                     foreach(var (name,old) in owned)
                     {
                         if(!hairIndices.TryGetValue(name,out int index)||!Near(model[index],old.Written))continue;
-                        var dest=hair->AccessBoneModelSpace(index,hkaPose.PropagateOrNot.DontPropagate);
+                        var dest=hair->AccessBoneModelSpace(index,redRoots.ContainsKey(index)?hkaPose.PropagateOrNot.Propagate:hkaPose.PropagateOrNot.DontPropagate);
                         if(dest!=null&&Near(*dest,old.Written))WriteTransform(dest,old.Original);
                     }
                     if(hairALift is not null)RestoreHairA(body,hair,bodyModel,model);
@@ -679,7 +731,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
             }catch(Exception e){log.Warning("Live hair restoration skipped ({Type}); the game will refresh its pose.",e.GetType().Name);}
         }
         identity=null;hairPartial=-1;connections=[];bodyIndices.Clear();hairIndices.Clear();
-        chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;correctedBones=0;status=message;
+        chains=[];envelopes=null;stillValid=null;owned.Clear();hairALift=null;hairAIndex=-1;hairADescendants.Clear();liftedHairIndices.Clear();hairAConnections=[];hairAOwned=null;hairARootOwned.Clear();sampleBodyIndices.Clear();sampleHairIndices.Clear();affectedSampleNames.Clear();parentWeighted=[];neutralHead=neutralTorso=null;redRoots.Clear();redDescendants.Clear();correctedBones=0;status=message;
     }
 
     public void Dispose()

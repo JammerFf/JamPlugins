@@ -18,12 +18,17 @@ public static class HairPoseSolver
     public sealed record Settings(float Strength=.55f, float Clearance=.115f, float MaxRootTranslation=.06f,
         float MaxChildTranslation=.16f, float MaxRotationDegrees=35f, bool TranslateRoot=true,
         bool Rotate=true, bool FollowAnchors=true, bool BackHug=false, float DrapeClearance=.105f, float DrapeStrength=.85f, float ExtraUpperClearance=0f);
-    public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true,bool Combine=false,float ChainStrength=.60f,float ChainMove=.08f,float ChainRotation=75f);
+    public sealed record HairALiftSettings(float Amount=.20f,bool Auto=true,bool BodyRelative=true,bool Combine=false,float ChainStrength=.60f,float ChainMove=.08f,float ChainRotation=75f,bool RedOnly=true,bool ReverseRed=false,bool SuppressProne=true);
     public readonly record struct WeightedPoint(Vector3 Position,float LiftWeight);
     // Only the canonical hair parent and hair-named descendants may be propagated. No head/body ancestors.
     public static int[] HairADescendants(string[] names,int[] parents,int root)
     {
         if(names.Length!=parents.Length||root<0||root>=names.Length||names[root]!="j_kami_a")return [];
+        return HairOnlyDescendants(names,parents,root);
+    }
+    public static int[] HairOnlyDescendants(string[] names,int[] parents,int root)
+    {
+        if(names.Length!=parents.Length||root<0||root>=names.Length||!HairName(names[root]))return [];
         var result=new List<int>{root};
         for(int i=0;i<names.Length;i++){
             if(i==root)continue;
@@ -281,6 +286,31 @@ public static class HairPoseSolver
         float signed=2*MathF.Atan2(along,relative.W);float angle=Math.Clamp(-signed*strength,-maxDegrees*MathF.PI/180,maxDegrees*MathF.PI/180);
         return Finite(angle)?Quaternion.CreateFromAxisAngle(up,angle):Quaternion.Identity;
     }
+
+    public static float UprightChainFactor(Vector3 torsoUp)
+    {
+        if(!Normalize(torsoUp,out var up))return 0;
+        float t=Math.Clamp((MathF.Abs(Vector3.Dot(up,Vector3.UnitY))-.45f)/.35f,0,1);
+        return t*t*(3-2*t);
+    }
+    // Match the posing tool's local red/X rotation. Head yaw is measured against the actual
+    // torso, not against world heading. A rightward turn gives negative local X, left positive.
+    public static float? RedAxisHeadTurn(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
+        PoseFrame headRest,PoseFrame torsoRest,float strength,float maxDegrees,bool reverse=false,bool suppressProne=true)
+    {
+        if(!Get(frames,"j_kao",out var head)||!Get(frames,"j_sebo_c",out var torso)||!FrameValid(headRest)||!FrameValid(torsoRest)||!TryBody(frames,chains,.115f,out var body)||
+           !Finite(strength)||strength is <0 or >1||!Finite(maxDegrees)||maxDegrees is <0 or >100)return null;
+        var hd=Quaternion.Normalize(head.Rotation*Quaternion.Conjugate(Quaternion.Normalize(headRest.Rotation)));
+        var td=Quaternion.Normalize(torso.Rotation*Quaternion.Conjugate(Quaternion.Normalize(torsoRest.Rotation)));
+        Quaternion relative=Quaternion.Normalize(hd*Quaternion.Conjugate(td));
+        Vector3 front=-body.Back,turned=Reject(Vector3.Transform(front,relative),body.Up);
+        if(!Normalize(turned,out turned)||MathF.Abs(Vector3.Dot(turned,front))<.00001f&&MathF.Abs(Vector3.Dot(turned,body.Lateral))<.00001f)return 0;
+        float yaw=MathF.Atan2(Vector3.Dot(turned,body.Lateral),Vector3.Dot(turned,front));
+        float angle=-yaw*180f/MathF.PI*strength*(reverse?-1:1);
+        return Math.Clamp(angle,-maxDegrees,maxDegrees)*(suppressProne?UprightChainFactor(body.Up):1f);
+    }
+    public static Quaternion ApplyRedAxis(Quaternion baseline,float degrees)
+        =>RotationValid(baseline)&&Finite(degrees)&&MathF.Abs(degrees)<=100f?Quaternion.Normalize(baseline*Quaternion.CreateFromAxisAngle(Vector3.UnitX,degrees*MathF.PI/180f)):baseline;
 
     public static Correction[] Solve(IReadOnlyDictionary<string,PoseFrame> frames,IReadOnlyList<Chain> chains,
         Settings settings,IReadOnlyDictionary<string,Vector3[]>? envelopes=null)
