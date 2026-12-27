@@ -613,6 +613,19 @@ public sealed class Plugin : IDalamudPlugin
         ImGui.SameLine();
         if (ImGui.Button("Configure##HairCollision")) OpenHair();
         DrawFeatureDescription("Automatically correct compatible back hair. Keeps running when the window closes. (/xivkit hair)");
+        ImGui.Spacing(); ImGui.Separator(); ImGui.Spacing();
+        bool testingEnabled=configuration.JamieTestingEnabled;
+        ImGui.BeginDisabled(hairWindow?.Busy==true);
+        if(ImGui.Checkbox("Jamie Testing (experimental)",ref testingEnabled)){
+            configuration.JamieTestingEnabled=testingEnabled;
+            if(!testingEnabled)hairWindow?.CloseTesting();
+            SaveSettings();
+        }
+        ImGui.EndDisabled();ImGui.SameLine();
+        ImGui.BeginDisabled(!configuration.JamieTestingEnabled||hairWindow is null);
+        if(ImGui.Button("Open##JamieTesting"))hairWindow?.ToggleTesting();
+        ImGui.EndDisabled();
+        DrawFeatureDescription("Optional local-only hair transform diagnostics. Captures selected bone transforms for testing; requires Penumbra.");
     }
 
     private static void DrawFeatureDescription(string description)
@@ -675,6 +688,7 @@ public sealed class Plugin : IDalamudPlugin
         if (configuration.PoseToolEnabled) poseWindow?.Draw();
         if (configuration.SeamFixEnabled) seamWindow?.Draw();
         hairWindow?.Draw();
+        if(configuration.JamieTestingEnabled)hairWindow?.DrawTesting();
         if (configuration.OverlayToolEnabled && overlayWindow is not null)
         {
             if (standaloneOverlayLoaded)
@@ -747,6 +761,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public bool OverlayToolEnabled { get; set; } = false;
     public bool SeamFixEnabled { get; set; } = false;
     public bool HairCollisionEnabled { get; set; } = false;
+    public bool JamieTestingEnabled { get; set; } = false;
     public string PoseImportFolder { get; set; } = "";
     public string PoseExportFolder { get; set; } = "";
     public bool GuestRemoteEnabled { get; set; }

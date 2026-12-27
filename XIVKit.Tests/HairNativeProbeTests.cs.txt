@@ -1,0 +1,32 @@
+using JTweaks.Hair;
+using System.Text.Json;
+using D=JTweaks.Hair.HairNativeProbeData;
+class Test
+{
+ static int n;
+ static void Check(bool ok,string name){if(!ok)throw new Exception(name);n++;}
+ static bool Reject(Action a){try{a();return false;}catch(InvalidDataException){return true;}}
+ static void Main(){
+  float?[] t=[0,0,0,0,0,0,1,1,1,1];
+  var body=new D.Bone("body","head","",t,t,null);var hair=new D.Bone("hair","helper","head",t,t,t);
+  D.Set Make(string label="Baseline",D.Bone[]? bones=null,int frames=8)=>new(label,new string('A',64),new string('F',64),Enumerable.Range(0,frames).Select(_=>bones??[body,hair]).ToArray());
+  var a=Make();Check(D.Valid(a),"valid eight-frame sample");
+  Check(D.Valid(Make(bones:[body,hair with{Model=[0,0,0,0,0,0,1,0,null,1]}])),"zero scale and nonfinite sentinel retained for failed native transforms");
+  Check(!D.Valid(Make("private label")),"reject arbitrary label");
+  Check(!D.Valid(a with{PhysicsSha256="secret path"}),"reject invalid asset hash");
+  Check(!D.Valid(Make(frames:7)),"reject incomplete set");
+  Check(!D.Valid(Make(frames:9)),"reject extra frames");
+  Check(!D.Valid(Make(bones:[body,hair,hair])),"reject repeated bone");
+  Check(!D.Valid(Make(bones:[body,hair with{Partial="other"}])),"reject unrelated partial");
+  Check(!D.Valid(Make(bones:[body,hair with{Name=new string('x',97)}])),"reject oversized bone name");
+  Check(!D.Valid(Make(bones:[body,hair with{Model=[float.NaN,0,0,0,0,0,1,1,1,1]}])),"reject raw NaN; capture encodes null");
+  Check(!D.Valid(Make(bones:[body,hair with{ParentModel=null}])),"reject missing parent matrix");
+  var mixed=a.Frames.ToArray();mixed[7]=[body,hair with{Parent="other"}];Check(!D.Valid(a with{Frames=mixed}),"reject changed hierarchy mid-capture");
+  Check(Reject(()=>D.Export([])),"no empty export");Check(Reject(()=>D.Export([a,a])),"duplicate labels refused");
+  using var json=JsonDocument.Parse(D.Export([a,Make("Variant A"),Make("Variant B")]));var root=json.RootElement;
+  Check(root.GetProperty("Schema").GetInt32()==1&&root.GetProperty("Sets").GetArrayLength()==3,"bounded export");
+  Check(root.EnumerateObject().Select(p=>p.Name).SequenceEqual(new[]{"Schema","Components","Sets"}),"no actor metadata");
+  Check(root.GetProperty("Sets")[0].EnumerateObject().Select(p=>p.Name).SequenceEqual(new[]{"Label","PhysicsSha256","ModelSha256","Frames"}),"only labels hashes and frames serialized");
+  Console.WriteLine($"Hair native probe: {n} offline checks passed.");
+ }
+}

@@ -659,6 +659,62 @@ internal sealed unsafe class HairLivePreview : IDisposable
         correctedBones=owned.Count;
     }
 
+    // Explicit local-only diagnostic. No native transforms are written.
+    static float?[] ProbeTransform(hkQsTransformf t)
+    {
+        float? N(float x)=>float.IsFinite(x)?x:null;
+        return [N(t.Translation.X),N(t.Translation.Y),N(t.Translation.Z),N(t.Rotation.X),N(t.Rotation.Y),N(t.Rotation.Z),N(t.Rotation.W),N(t.Scale.X),N(t.Scale.Y),N(t.Scale.Z)];
+    }
+    internal HairNativeProbeData.Bone[] ReadNativeProbe(ushort expectedIndex,ulong expectedId,IReadOnlySet<string> modelNames)
+    {
+        lock(gate){
+            if(disposed||remote||running||!framework.IsInFrameworkUpdateThread||!client.IsLoggedIn||client.IsGPosing)
+                throw new InvalidOperationException("Stop live correction and leave GPose before probing.");
+            var player=objects.LocalPlayer;
+            if(player is null||player.Address==0||player.ObjectIndex!=expectedIndex||(ulong)player.GameObjectId!=expectedId)
+                throw new InvalidOperationException("Local character changed during probe.");
+            var draw=((Character*)player.Address)->GetCharacterBase();
+            if(draw==null||!draw->IsVisible||draw->GetModelType()!=CharacterBase.ModelType.Human)
+                throw new InvalidOperationException("The local human draw object is not visible.");
+            var skeleton=draw->Skeleton;
+            if(skeleton==null||skeleton->PartialSkeletons==null||skeleton->PartialSkeletonCount is <2 or >MaxPartials||(nint)skeleton->Owner!=(nint)draw)
+                throw new InvalidOperationException("Local skeleton is not ready.");
+            var bodyWanted=BodyNames.Append("j_kami_a").Append("j_kami_b").ToHashSet(StringComparer.Ordinal);
+
+            var output=new List<HairNativeProbeData.Bone>();
+            void Append(string part,hkaPose* pose,hkQsTransformf* model,Dictionary<string,int> found){
+                int count=pose->Skeleton->Bones.Length;
+                if(pose->Skeleton->ReferencePose.Data==null||pose->Skeleton->ReferencePose.Length!=count)
+                    throw new InvalidOperationException("Reference transforms unavailable.");
+                foreach(var (name,index) in found.OrderBy(k=>k.Key,StringComparer.Ordinal)){
+                    int parent=pose->Skeleton->ParentIndices[index];
+                    if(parent< -1||parent>=count)throw new InvalidOperationException("Invalid bone parent.");
+                    output.Add(new(part,name,parent<0?"":pose->Skeleton->Bones[parent].Name.String??"",ProbeTransform(model[index]),ProbeTransform(pose->Skeleton->ReferencePose[index]),parent<0?null:ProbeTransform(model[parent])));
+                }
+            }
+            Pose(skeleton,0,out var body,out var bodyModel);var b=FindNames(body,bodyWanted);
+            if(!b.ContainsKey("j_kao")||!b.ContainsKey("j_kami_a"))throw new InvalidOperationException("The base head/Hair A is missing.");
+            Append("body",body,bodyModel,b);
+            var bodyBoneNames=Enumerable.Range(0,body->Skeleton->Bones.Length).Select(i=>body->Skeleton->Bones[i].Name.String??string.Empty).ToHashSet(StringComparer.Ordinal);
+            var modelOnly=modelNames.Where(n=>!bodyBoneNames.Contains(n)).ToHashSet(StringComparer.Ordinal);
+            if(modelOnly.Count==0)throw new InvalidOperationException("This hair model has no uniquely identifiable hair partial bones.");
+            int matches=0;
+            for(int part=1;part<skeleton->PartialSkeletonCount;part++){
+                if(skeleton->PartialSkeletons[part].GetHavokPose(0)==null)continue;
+                hkaPose* hair;hkQsTransformf* model;
+                try{Pose(skeleton,part,out hair,out model);}catch(InvalidOperationException){continue;}
+                var h=FindNames(hair,modelOnly);
+                if(h.Count==0)continue;
+                if(++matches!=1)throw new InvalidOperationException("Ambiguous matching hair partial.");
+                if(hair->Skeleton->Bones.Length>HairNativeProbeData.MaxHairBones)throw new InvalidOperationException("Hair partial exceeds the diagnostic bone limit.");
+                var all=Enumerable.Range(0,hair->Skeleton->Bones.Length).Select(i=>hair->Skeleton->Bones[i].Name.String??string.Empty).Where(n=>n.Length is >0 and <=96).ToHashSet(StringComparer.Ordinal);
+                if(all.Count!=hair->Skeleton->Bones.Length)throw new InvalidOperationException("Hair partial has ambiguous or unsupported bone names.");
+                Append("hair",hair,model,FindNames(hair,all));
+            }
+            if(matches!=1)throw new InvalidOperationException("No uniquely matching hair partial found; redraw and retry.");
+            return output.ToArray();
+        }
+    }
     public bool BeginCalibration(string label,HairCalibrationCapture.Asset assets)
     {
         lock(gate){

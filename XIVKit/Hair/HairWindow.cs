@@ -354,6 +354,67 @@ internal sealed partial class HairWindow : IDisposable
     }
     internal bool TryClose(){if(busy&&!requested){status="Wait for the current job.";return false;}try{RememberPreferences(true);if(active is not null)Clear();open=false;dialogs.Reset();return true;}catch(Exception e){status=e.Message;return false;}}
     internal void Toggle(){if(open)TryClose();else if(!disposed)open=true;}
+    int nativeProbeLabel;string nativeProbeMessage="";
+    bool testingOpen;readonly FileDialogManager probeDialogs=new();
+    internal void ToggleTesting(){if(disposed)return;testingOpen=!testingOpen;if(!testingOpen)probeDialogs.Reset();}
+    internal void CloseTesting(){testingOpen=false;probeDialogs.Reset();nativeProbeSets.Clear();nativeProbeMessage="";}
+    readonly Dictionary<string,HairNativeProbeData.Set> nativeProbeSets=new(StringComparer.Ordinal);
+    void StartNativeProbe()
+    {
+        var label=HairNativeProbeData.Labels[Math.Clamp(nativeProbeLabel,0,HairNativeProbeData.Labels.Length-1)];
+        nativeProbeMessage="Recording post-physics transforms for one second…";
+        Run(async()=>{
+            IDisposable? lease=null;
+            try{
+                var s=await framework.RunOnFrameworkThread(()=>{
+                    Alive();if(!testingOpen||requested||live.Running||active is not null||PostPhysicsConflict())throw new InvalidOperationException("Stop local correction, static previews, Brio and standalone LivePose before probing.");
+                    return Capture();
+                });
+                var hash=Hash(await Read(s.Hair,s.HairSource,PhybFile.MaxFileBytes));
+                var modelBytes=await Read(s.Model,s.ModelSource,64*1024*1024);var modelHash=Hash(modelBytes);
+                var modelNames=HairCollision.ModelBones(modelBytes).ToHashSet(StringComparer.Ordinal);
+                var done=new TaskCompletionSource<HairNativeProbeData.Bone[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var frames=new List<HairNativeProbeData.Bone[]>();long next=0;
+                await framework.RunOnFrameworkThread(()=>{
+                    Alive();if(!testingOpen||requested||live.Running||PostPhysicsConflict()||Capture()!=s)throw new InvalidOperationException("Hair changed before the capture started.");
+                    lease=dispatcher.Register(s.Player,false,()=>{
+                        if(done.Task.IsCompleted||!framework.IsInFrameworkUpdateThread)return;
+                        long now=Environment.TickCount64;if(now<next)return;next=now+100;
+                        try{Alive();if(!testingOpen||requested||live.Running)throw new InvalidOperationException("Probe closed or correction started.");frames.Add(live.ReadNativeProbe(s.Player,s.ObjectId,modelNames));if(frames.Count>=HairNativeProbeData.FramesPerSet)done.TrySetResult(frames.ToArray());}
+                        catch(Exception e){done.TrySetException(e);}
+                    });
+                });
+                var capture=await done.Task.WaitAsync(TimeSpan.FromSeconds(6),lifetime.Token);
+                await framework.RunOnFrameworkThread(()=>{
+                    Alive();if(!testingOpen||Capture()!=s)throw new InvalidOperationException("Hair changed during the capture.");
+                    var result=new HairNativeProbeData.Set(label,hash,modelHash,capture);if(!HairNativeProbeData.Valid(result))throw new InvalidOperationException("Probe frames changed or exceeded their bounds. Redraw and retry.");nativeProbeSets[label]=result;nativeProbeMessage=$"Captured {label}: {capture.Length} local native frames.";
+                });
+            }catch(Exception e){if(!disposed)await framework.RunOnFrameworkThread(()=>nativeProbeMessage=e is TimeoutException?"No safe post-physics callback received. Retry outside GPose.":e is InvalidOperationException?e.Message:"Native probe failed.");}
+            finally{lease?.Dispose();}
+        });
+    }
+    internal void DrawTesting()
+    {
+        if(disposed||!testingOpen)return;
+        bool show=true;ImGui.SetNextWindowSize(new Vector2(510,310),ImGuiCond.FirstUseEver);
+        if(ImGui.Begin("Jamie Testing##XIVKitTesting",ref show)){
+        ImGui.TextWrapped("Disable correction and static previews; clear manual hair poses. Choose a label for your current hairstyle/variant, redraw, then capture. Reads only local hair/selected body transforms for one second. No pose edits or uploads.");
+        ImGui.Combo("Diagnostic mode",ref nativeProbeLabel,HairNativeProbeData.Labels,HairNativeProbeData.Labels.Length);
+        ImGui.BeginDisabled(requested||live.Running||busy);
+        if(ImGui.Button("Capture native transforms"))StartNativeProbe();
+        ImGui.EndDisabled();
+        ImGui.BeginDisabled(nativeProbeSets.Count==0||busy);
+        if(ImGui.Button("Save native probes (.json)"))probeDialogs.SaveFileDialog("Save native hair probes",".json","Native Hair Probe",".json",(ok,p)=>{
+            if(!ok)return;
+            try{var bytes=HairNativeProbeData.Export(nativeProbeSets.Values);using var f=new FileStream(p,FileMode.CreateNew,FileAccess.Write);f.Write(bytes);nativeProbeMessage="Saved probe snapshots locally.";}
+            catch(IOException){nativeProbeMessage="Choose a new filename; existing captures are not overwritten.";}
+            catch(Exception){nativeProbeMessage="Could not save probes.";}
+        });
+        ImGui.SameLine();if(ImGui.Button("Clear native probes")){nativeProbeSets.Clear();nativeProbeMessage="";}
+        ImGui.EndDisabled();
+        ImGui.TextWrapped($"{nativeProbeSets.Count}/3 modes captured. {nativeProbeMessage}");
+        probeDialogs.Draw();}ImGui.End();if(!show){testingOpen=false;probeDialogs.Reset();}
+    }
     internal void Draw()
     {
         if(disposed||!open)return;
@@ -464,5 +525,5 @@ internal sealed partial class HairWindow : IDisposable
             ImGui.EndDisabled();dialogs.Draw();
         }ImGui.End();RememberPreferences();if(!show)TryClose();
     }
-    public void Dispose(){if(disposed)return;RememberPreferences(true);disposed=true;framework.Update-=AutoTick;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{patchInstaller.Dispose();DisposeSync();live.Dispose();dispatcher.Dispose();}}
+    public void Dispose(){if(disposed)return;RememberPreferences(true);disposed=true;framework.Update-=AutoTick;lifetime.Cancel();open=false;testingOpen=false;probeDialogs.Reset();dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{patchInstaller.Dispose();DisposeSync();live.Dispose();dispatcher.Dispose();}}
 }
