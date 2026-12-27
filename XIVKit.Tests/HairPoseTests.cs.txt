@@ -16,6 +16,29 @@ class HairPoseTests
  static Chain Rig()=>new(["j_ex_h0001_ke_a","j_ex_h0001_ke_b","j_ex_h0001_ke_c"],[null,new("j_sebo_c",new(0,-.13f,-.14f)),new("j_sebo_b",new(0,-.13f,-.13f))]);
  static bool Near(Vector3 a,Vector3 b,float tol=.0001f)=>Vector3.Distance(a,b)<tol;
  static void Main(){
+ var defaults=new HairPreferences().Normalized();
+ Check(defaults.PostPhysics&&defaults.HairA&&defaults.Lift!.Auto&&defaults.Lift.BodyRelative&&defaults.Lift.Combine&&defaults.Lift.RedOnly&&defaults.Lift.SuppressProne,"Recommended live mode defaults enabled but no automatic run flag");
+ var configured=defaults with{PostPhysics=false,HairA=false,Mesh=true,FollowBack=true,Pose=defaults.Pose! with{BackHug=true,Strength=.43f,MaxChildTranslation=.34f},Lift=defaults.Lift with{Auto=false,ReverseRed=true,Amount=.27f,ChainRotation=47}};
+ var json=System.Text.Json.JsonSerializer.Serialize(configured);
+ var restored=System.Text.Json.JsonSerializer.Deserialize<HairPreferences>(json)!.Normalized();
+ Check(restored==configured,"Saved control settings round-trip including disabled modes and slider values");
+ Check(new HairPreferences{Pose=null,Lift=null}.Normalized()==defaults,"Missing nested settings use recommended defaults");
+ var unsafeSaved=configured with{Pose=configured.Pose! with{Clearance=2,MaxChildTranslation=2,Strength=float.NaN},Lift=configured.Lift! with{Amount=-3,ChainRotation=400}};
+ var safeSaved=unsafeSaved.Normalized();
+ Check(safeSaved.Pose!.Clearance==.20f&&safeSaved.Pose.MaxChildTranslation==.40f&&safeSaved.Pose.Strength==defaults.Pose!.Strength&&safeSaved.Lift!.Amount==0&&safeSaved.Lift.ChainRotation==100,"Saved numeric settings are bounded and non-finite settings restored safely");
+ Check(!json.Contains("Running")&&!json.Contains("ObjectId")&&!defaults.AllowShared,"No automatic preview or actor; shared permission defaults off");
+ Check(defaults.Pose!.Clearance==.074f&&defaults.Pose.ExtraUpperClearance==.029f&&defaults.Lift!.Amount==.20f&&defaults.Lift.ChainStrength==.92f&&defaults.Lift.ChainMove==.048f&&defaults.Lift.ChainRotation==24f,"Recommended values match confirmed slider preset");
+ var cfgFile=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"XIVKit-HairPreferences-"+System.Guid.NewGuid().ToString("N")+".json");
+ try{
+     Check(HairPreferences.Read(cfgFile)==null,"Missing preference file uses defaults");
+     System.IO.File.WriteAllText(cfgFile,"{\"AllowShared\":true}");
+     var personal=HairPreferences.Read(cfgFile)!;
+     Check(personal.AllowShared&&personal.Lift==defaults.Lift&&personal.Pose==defaults.Pose,"Local shared permission seed loads exact defaults");
+     var personalized=configured with{AllowShared=true};personalized.Write(cfgFile);
+     Check(HairPreferences.Read(cfgFile)==personalized,"Local preference file atomically round-trips all changed controls");
+     (personalized with{AllowShared=false}).Write(cfgFile);
+     Check(HairPreferences.Read(cfgFile)!.AllowShared==false,"Unchecking shared permission persists revocation");
+ }finally{if(System.IO.File.Exists(cfgFile))System.IO.File.Delete(cfgFile);}
  var frames=Body();var chain=Rig();var opt=new Settings(.85f,.12f,.06f,.18f,35,true,true,true);
  var live=Retune(opt,new Settings(1,.08f,.12f,.20f,50,false,false,false,true,.075f,.4f,.03f));
  Check(live.Strength==1&&live.Clearance==.08f&&live.MaxRootTranslation==.12f&&live.MaxChildTranslation==.20f&&live.MaxRotationDegrees==50&&live.ExtraUpperClearance==.03f&&live.TranslateRoot&&live.Rotate&&live.FollowAnchors&&!live.BackHug,"Live numeric updates preserve bound chain mode flags");

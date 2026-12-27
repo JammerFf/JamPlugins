@@ -30,6 +30,10 @@ internal sealed class HairWindow : IDisposable
     readonly FileDialogManager dialogs=new();
     readonly CancellationTokenSource lifetime=new();
     readonly string workspace;
+    readonly string preferencePath;
+    HairPreferences? savedPreferences;
+    HairPreferences pendingPreferences;
+    long preferenceSaveAt;
     bool open,busy,disposed,allowShared,continuous=true,followBack,lowerBack=true;
     float radius=HairCollision.DefaultRadius,padding=HairCollision.DefaultPadding,backHold=6f;
     float liveStrength=.55f,liveClearance=.115f,liveRoot=.06f,liveChild=.16f,liveTurn=35f,liveDrapeClearance=.105f,liveDrapeStrength=.85f,liveUpperExtra=0f,liveHairALift=.20f,liveCombinedStrength=.60f,liveCombinedMove=.08f,liveCombinedTurn=75f;
@@ -53,6 +57,12 @@ internal sealed class HairWindow : IDisposable
     public HairWindow(IDalamudPluginInterface pi,IFramework framework,IObjectTable objects,IClientState client,IDataManager data,IPluginLog log,ISigScanner scanner,IGameInteropProvider interop)
     {
         pluginInterface=pi;this.framework=framework;this.objects=objects;this.data=data;this.log=log;live=new(framework,objects,client,log,scanner,interop);
+        preferencePath=Path.Combine(pi.GetPluginConfigDirectory(),"hair-preferences.json");
+        HairPreferences? preferences=null;
+        try{preferences=HairPreferences.Read(preferencePath);}catch(Exception e){log.Warning("Could not read hair preferences ({Type}); using defaults.",e.GetType().Name);}
+        pendingPreferences=(preferences??new HairPreferences()).Normalized();
+        savedPreferences=preferences is null?null:pendingPreferences; preferenceSaveAt=Environment.TickCount64+600;
+        LoadPreferences(pendingPreferences);
         enabled=pi.GetIpcSubscriber<bool>("Penumbra.GetEnabledState");
         resources=pi.GetIpcSubscriber<ushort[],Dictionary<string,HashSet<string>>?[]>("Penumbra.GetGameObjectResourcePaths.V5");
         collection=pi.GetIpcSubscriber<int,(bool,bool,(Guid,string))>("Penumbra.GetCollectionForObject.V5");
@@ -178,7 +188,28 @@ internal sealed class HairWindow : IDisposable
     }
     bool PostPhysicsConflict()=>pluginInterface.InstalledPlugins.Any(p=>p.IsLoaded&&(string.Equals(p.InternalName,"LivePose",StringComparison.OrdinalIgnoreCase)||string.Equals(p.InternalName,"Brio",StringComparison.OrdinalIgnoreCase)));
     HairPoseSolver.Settings CurrentLiveSettings()=>new(liveStrength,liveClearance,liveRoot,liveChild,liveTurn,liveTranslateRoot,liveRotate,liveFollowAnchors,liveBackHug,liveDrapeClearance,liveDrapeStrength,liveUpperExtra);
-    HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne):null;
+    HairPoseSolver.HairALiftSettings CurrentLiftSettings()=>new(liveHairALift,liveHairAAuto,liveHairABack,liveHairACombine,liveCombinedStrength,liveCombinedMove,liveCombinedTurn,liveRedOnly,liveReverseRed,liveSuppressProne);
+    HairPoseSolver.HairALiftSettings? CurrentParentSettings()=>liveHairA?CurrentLiftSettings():null;
+    HairPreferences CurrentPreferences()=>new(){Pose=CurrentLiveSettings(),Lift=CurrentLiftSettings(),PostPhysics=livePostPhysics,HairA=liveHairA,Mesh=liveMesh,FollowBack=followBack,AllowShared=allowShared};
+    void LoadPreferences(HairPreferences p)
+    {
+        var pose=p.Pose!;var lift=p.Lift!;
+        liveStrength=pose.Strength;liveClearance=pose.Clearance;liveRoot=pose.MaxRootTranslation;liveChild=pose.MaxChildTranslation;liveTurn=pose.MaxRotationDegrees;
+        liveTranslateRoot=pose.TranslateRoot;liveRotate=pose.Rotate;liveFollowAnchors=pose.FollowAnchors;liveBackHug=pose.BackHug;
+        liveDrapeClearance=pose.DrapeClearance;liveDrapeStrength=pose.DrapeStrength;liveUpperExtra=pose.ExtraUpperClearance;
+        liveHairALift=lift.Amount;liveHairAAuto=lift.Auto;liveHairABack=lift.BodyRelative;liveHairACombine=lift.Combine;
+        liveCombinedStrength=lift.ChainStrength;liveCombinedMove=lift.ChainMove;liveCombinedTurn=lift.ChainRotation;
+        liveRedOnly=lift.RedOnly;liveReverseRed=lift.ReverseRed;liveSuppressProne=lift.SuppressProne;
+        livePostPhysics=p.PostPhysics;liveHairA=p.HairA;liveMesh=p.Mesh;followBack=p.FollowBack;allowShared=p.AllowShared;
+    }
+    void RememberPreferences(bool flush=false)
+    {
+        var current=CurrentPreferences().Normalized();long now=Environment.TickCount64;
+        if(current!=pendingPreferences){pendingPreferences=current;preferenceSaveAt=now+600;}
+        if(current==savedPreferences||(!flush&&now<preferenceSaveAt))return;
+        try{current.Write(preferencePath);savedPreferences=current;}
+        catch(Exception e){preferenceSaveAt=now+5000;log.Warning("Could not save hair preferences ({Type}).",e.GetType().Name);status="Hair settings apply for now, but could not be saved.";}
+    }
     void StartLive()
     {
         if(scanned is not { } old||old.LiveChains.Length==0)return;
@@ -224,7 +255,7 @@ internal sealed class HairWindow : IDisposable
         var model=previewModelBytes;
         Run(async()=>{bool current=await framework.RunOnFrameworkThread(StillActive);if(!current)throw new InvalidOperationException("The preview changed; scan again before exporting.");HairCollision.Export(s.Hair,bytes,path,model is null?null:s.Model,model);await framework.RunOnFrameworkThread(()=>status="Saved the static "+(model is null?"physics":"physics and drape weights")+" as a local PMP. Keep your original hair/body mods enabled; import this at higher priority.");});
     }
-    internal bool TryClose(){if(busy){status="Wait for the current job.";return false;}try{Clear();open=false;dialogs.Reset();scanned=null;return true;}catch(Exception e){status=e.Message;return false;}}
+    internal bool TryClose(){if(busy){status="Wait for the current job.";return false;}try{RememberPreferences(true);Clear();open=false;dialogs.Reset();scanned=null;return true;}catch(Exception e){status=e.Message;return false;}}
     internal void Toggle(){if(open)TryClose();else if(!disposed){open=true;StartScan();}}
     internal void Draw()
     {
@@ -238,6 +269,7 @@ internal sealed class HairWindow : IDisposable
                 ImGui.TextWrapped($"Detected {scan.Summary.Chains} rigged chain(s), {scan.Summary.MovingNodes} movable nodes.");
                 if(scan.StockBody)ImGui.TextWrapped("Using the stock body collision template because your active body physics lacks compatible anchors. Adjust clearance as needed.");
                 ImGui.Checkbox("Allow preview in shared collection",ref allowShared);
+                if(allowShared)ImGui.TextDisabled("Shared preview permission is remembered on this computer.");
                 ImGui.BeginDisabled(scan.Summary.BackAnchors==0);ImGui.Checkbox("Follow back (strengthen spine springs)",ref followBack);ImGui.EndDisabled();
                 if(scan.Summary.BackAnchors>0)ImGui.TextDisabled($"{scan.Summary.BackAnchors} existing back springs detected.");
                 else ImGui.TextWrapped("No compatible back springs on this rig. Collision-only is available.");
@@ -252,6 +284,8 @@ internal sealed class HairWindow : IDisposable
                         ImGui.BeginDisabled(running);bool changed=ImGui.Checkbox(label,ref value);ImGui.EndDisabled();return changed;
                     }
                     if(running)ImGui.TextWrapped("Sliders update live. Stop correction to change mode checkboxes.");
+                    ImGui.TextDisabled("Live settings are remembered automatically.");
+                    ImGui.BeginDisabled(running);if(ImGui.Button("Reset live settings to defaults"))LoadPreferences((new HairPreferences(){AllowShared=allowShared,FollowBack=followBack}).Normalized());ImGui.EndDisabled();
                     ModeCheckbox("Apply after hair physics (experimental hook)",ref livePostPhysics);
                     if(livePostPhysics)ImGui.TextWrapped("Disable LivePose and Brio first. This uses a native update hook only while live correction runs; unsupported game versions or unsafe callback threads are refused. Stop if anything jitters.");
                     ModeCheckbox("Hair A lift (experimental)",ref liveHairA);
@@ -330,7 +364,7 @@ internal sealed class HairWindow : IDisposable
             }
             if(active is not null&&ImGui.Button("Clear preview"))Run(async()=>await framework.RunOnFrameworkThread(()=>{Clear();status="Original hair physics restored.";}));
             ImGui.EndDisabled();ImGui.TextWrapped(status);ImGui.TextDisabled("Pause appearance sync. Rescan after changing hair or body.");dialogs.Draw();
-        }ImGui.End();if(!show)TryClose();
+        }ImGui.End();RememberPreferences();if(!show)TryClose();
     }
-    public void Dispose(){if(disposed)return;disposed=true;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{live.Dispose();}}
+    public void Dispose(){if(disposed)return;RememberPreferences(true);disposed=true;lifetime.Cancel();open=false;dialogs.Reset();try{Clear();}catch(Exception e){log.Warning("Hair collision cleanup failed ({Type}); Penumbra restart clears temporary mods.",e.GetType().Name);}finally{live.Dispose();}}
 }
