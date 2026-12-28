@@ -679,7 +679,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
             var skeleton=draw->Skeleton;
             if(skeleton==null||skeleton->PartialSkeletons==null||skeleton->PartialSkeletonCount is <2 or >MaxPartials||(nint)skeleton->Owner!=(nint)draw)
                 throw new InvalidOperationException("Local skeleton is not ready.");
-            var bodyWanted=BodyNames.Append("j_kami_a").Append("j_kami_b").ToHashSet(StringComparer.Ordinal);
+            var bodyWanted=BodyNames.Append("j_kami_a").Append("j_kami_b").Append("j_ude_a_l").Append("j_ude_a_r").ToHashSet(StringComparer.Ordinal);
 
             var output=new List<HairNativeProbeData.Bone>();
             void Append(string part,hkaPose* pose,hkQsTransformf* model,Dictionary<string,int> found){

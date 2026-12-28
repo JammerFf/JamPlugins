@@ -5,7 +5,7 @@ namespace JTweaks.Hair;
 // A bounded, local-only diagnostic format: no actor IDs, paths, pointers or world transforms.
 internal static class HairNativeProbeData
 {
-    public const int FramesPerSet=8,MaxHairBones=128,MaxBodyBones=11,MaxSets=3;
+    public const int FramesPerSet=8,MaxHairBones=128,MaxBodyBones=13,MaxSets=3;
     public static readonly string[] Labels=["Baseline","Variant A","Variant B"];
     public sealed record Bone(string Partial,string Name,string Parent,float?[] Model,float?[] ReferenceLocal,float?[]? ParentModel);
     public sealed record Set(string Label,string PhysicsSha256,string ModelSha256,Bone[][] Frames);

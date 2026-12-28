@@ -17,6 +17,8 @@ class Test
   Check(!D.Valid(Make(frames:7)),"reject incomplete set");
   Check(!D.Valid(Make(frames:9)),"reject extra frames");
   Check(!D.Valid(Make(bones:[body,hair,hair])),"reject repeated bone");
+  Check(D.Valid(Make(bones:[..Enumerable.Range(0,13).Select(i=>body with{Name="body"+i}),hair])),"accept expanded bounded 13 body bones");
+  Check(!D.Valid(Make(bones:[..Enumerable.Range(0,14).Select(i=>body with{Name="body"+i}),hair])),"reject more than 13 body bones");
   Check(!D.Valid(Make(bones:[body,hair with{Partial="other"}])),"reject unrelated partial");
   Check(!D.Valid(Make(bones:[body,hair with{Name=new string('x',97)}])),"reject oversized bone name");
   Check(!D.Valid(Make(bones:[body,hair with{Model=[float.NaN,0,0,0,0,0,1,1,1,1]}])),"reject raw NaN; capture encodes null");
