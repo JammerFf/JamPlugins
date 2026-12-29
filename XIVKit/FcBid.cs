@@ -10,14 +10,29 @@ internal unsafe sealed class FcBid : IDisposable
 {
     private readonly IAddonLifecycle lifecycle;
     private readonly Func<bool> enabled;
-    internal string Status { get; private set; } = "Waiting for a lottery dialog.";
+    private readonly IPluginLog log;
+    private readonly IGameGui gui;
+    private string status = "Waiting for a lottery dialog.";
+    internal string Status
+    {
+        get => status;
+        private set
+        {
+            if (status == value) return;
+            status = value;
+            log.Information("[FC lottery] {Stage}", value);
+        }
+    }
     private readonly HashSet<nint> pending = new();
 
-    internal FcBid(IAddonLifecycle lifecycle, Func<bool> enabled)
+    internal FcBid(IAddonLifecycle lifecycle, IGameGui gui, IPluginLog log, Func<bool> enabled)
     {
         this.lifecycle = lifecycle;
+        this.log = log;
+        this.gui = gui;
+        lifecycle.RegisterListener(AddonEvent.PostSetup, Observe);
         this.enabled = enabled;
-        foreach (var name in new[] { "SelectYesno", "SelectYesNoTextScroll", "HousingSignBoard" })
+        foreach (var name in new[] { "SelectYesno", "SelectYesNoTextScroll", "CheckBoxDialog", "CheckBoxDialogue", "HousingSignBoard" })
         {
             lifecycle.RegisterListener(AddonEvent.PostSetup, name, Open);
             lifecycle.RegisterListener(AddonEvent.PreDraw, name, Draw);
@@ -25,9 +40,18 @@ internal unsafe sealed class FcBid : IDisposable
         }
     }
 
+    private void Observe(AddonEvent type, AddonArgs args)
+    {
+        if (!enabled() || !gui.GetAddonByName("HousingSignBoard").IsVisible) return;
+        if (Regex.IsMatch(args.AddonName, @"^[A-Za-z0-9_]{1,48}$"))
+            log.Information("[FC lottery] Placard UI opened {Window}", args.AddonName);
+    }
+
     private void Open(AddonEvent type, AddonArgs args)
     {
-        if (enabled()) pending.Add(args.Addon.Address);
+        if (!enabled()) return;
+        pending.Add(args.Addon.Address);
+        Status = args.AddonName + " opened. Looking for FC deposit.";
     }
 
     private void Close(AddonEvent type, AddonArgs args) => pending.Remove(args.Addon.Address);
@@ -46,34 +70,54 @@ internal unsafe sealed class FcBid : IDisposable
         AtkComponentCheckBox* check = null;
         AtkComponentButton* confirm = null;
         var matched = false;
-        for (var i = 0; i < unit->UldManager.NodeListCount; i++)
+
+        var rejected = false;
+        void Scan(AtkUldManager* layout, int depth)
         {
-            var node = unit->UldManager.NodeList[i];
-            if (node == null || !node->IsVisible()) continue;
-            if (node->Type == NodeType.Text)
+            if (depth > 4 || layout->NodeList == null) return;
+            for (var i = 0; i < layout->NodeListCount; i++)
             {
-                var text = Text((AtkTextNode*)node);
-                if (text.StartsWith("Do you wish to deposit") && !Matches(text))
+                var node = layout->NodeList[i];
+                if (node == null || !node->IsVisible()) continue;
+                if (node->Type == NodeType.Text)
                 {
-                    Status = "Skipped a different deposit prompt.";
-                    pending.Remove(args.Addon.Address);
-                    return;
+                    var text = Text((AtkTextNode*)node);
+                    if (!text.StartsWith("Do you wish to deposit", StringComparison.Ordinal)) continue;
+                    if (Matches(text)) matched = true;
+                    else rejected = true;
                 }
-                matched |= Matches(text);
-            }
-            else if ((int)node->Type >= 1000)
-            {
-                var box = node->GetAsAtkComponentCheckBox();
-                if (box != null && Text(box->ButtonTextNode) == "I understand and wish to proceed.")
-                    check = box;
-                var button = node->GetAsAtkComponentButton();
-                if (button != null && Text(button->ButtonTextNode) == "Confirm")
-                    confirm = button;
+                else if ((int)node->Type >= 1000)
+                {
+                    var box = node->GetAsAtkComponentCheckBox();
+                    if (box != null && Text(box->ButtonTextNode) == "I understand and wish to proceed.")
+                        check = box;
+                    var button = node->GetAsAtkComponentButton();
+                    if (button != null && Text(button->ButtonTextNode) == "Confirm")
+                        confirm = button;
+                    var component = node->GetAsAtkComponentNode()->Component;
+                    if (component != null) Scan(&component->UldManager, depth + 1);
+                }
             }
         }
-        if (!matched) return;
-        Status = args.AddonName + " FC prompt found. Waiting for checkbox and Confirm.";
-        if (check == null || confirm == null) return;
+
+        Scan(&unit->UldManager, 0);
+        if (rejected)
+        {
+            Status = args.AddonName + " skipped a different deposit prompt.";
+            pending.Remove(args.Addon.Address);
+            return;
+        }
+        if (!matched)
+        {
+            if (check != null || confirm != null)
+                Status = args.AddonName + " controls found. Waiting for FC text.";
+            return;
+        }
+        if (check == null || confirm == null)
+        {
+            Status = $"{args.AddonName} FC prompt found. Checkbox: {check != null}, Confirm: {confirm != null}.";
+            return;
+        }
         Status = args.AddonName + " waiting for Confirm click event.";
         for (var evt = confirm->OwnerNode->AtkResNode.AtkEventManager.Event; evt != null; evt = evt->NextEvent)
         {
@@ -91,6 +135,7 @@ internal unsafe sealed class FcBid : IDisposable
 
     public void Dispose()
     {
+        lifecycle.UnregisterListener(Observe);
         lifecycle.UnregisterListener(Open);
         lifecycle.UnregisterListener(Draw);
         lifecycle.UnregisterListener(Close);

@@ -82,7 +82,7 @@ public sealed class Plugin : IDalamudPlugin
         configuration.GuestRemoteUseShared = true;
         RefreshGuestRemotes();
         guestRemotes = new(configuration, guestRemoteProfiles, framework, player, SaveGuestRemotes, Print);
-        bid = new FcBid(lifecycle, () => configuration.HousingEnabled && configuration.AutoBid);
+        bid = new FcBid(lifecycle, gui, log, () => configuration.HousingEnabled && configuration.AutoBid);
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
             request => request.TellTriggered ? configuration.RoomMatesEnabled : configuration.HousingEnabled, Print);
         roomMatesEntries = RoomMatesRule.LoadEntries(configuration.RoomMatesRules,
