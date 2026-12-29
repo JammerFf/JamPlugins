@@ -25,6 +25,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ICommandManager commands;
     private readonly IChatGui chat;
     private readonly HousingShortcut housing;
+    private readonly FcBid bid;
     private readonly GuestRemotesWindow guestRemotes;
     private readonly FriendListWindow friends;
     private readonly ZoneQuantityWindow zoneQuantity;
@@ -81,6 +82,7 @@ public sealed class Plugin : IDalamudPlugin
         configuration.GuestRemoteUseShared = true;
         RefreshGuestRemotes();
         guestRemotes = new(configuration, guestRemoteProfiles, framework, player, SaveGuestRemotes, Print);
+        bid = new FcBid(lifecycle, () => configuration.HousingEnabled && configuration.AutoBid);
         housing = new HousingShortcut(framework, gui, client, data, log, lifecycle, player, conditions,
             request => request.TellTriggered ? configuration.RoomMatesEnabled : configuration.HousingEnabled, Print);
         roomMatesEntries = RoomMatesRule.LoadEntries(configuration.RoomMatesRules,
@@ -92,7 +94,8 @@ public sealed class Plugin : IDalamudPlugin
 
         if (!commands.AddHandler(Command, new CommandInfo(OnCommand) { HelpMessage = "Open XIVKit.", ShowInHelp = true }))
         {
-            housing.Dispose();
+            bid.Dispose();
+        housing.Dispose();
             throw new InvalidOperationException("The /xivkit command is already registered.");
         }
 
@@ -492,6 +495,13 @@ public sealed class Plugin : IDalamudPlugin
             SaveSettings();
         }
         DrawFeatureDescription("Guest access and interior brightness shortcuts. (/xivkit housing)");
+        var auto = configuration.AutoBid;
+        if (ImGui.Checkbox("Auto-confirm FC lottery deposits (spends gil)", ref auto))
+        {
+            configuration.AutoBid = auto;
+            SaveSettings();
+        }
+        DrawFeatureDescription("English FC plots only. Any price. Entries are final.");
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
@@ -747,6 +757,7 @@ public sealed class Plugin : IDalamudPlugin
         zoneQuantity.Dispose();
         friends.Dispose();
         guestRemotes.Dispose();
+        bid.Dispose();
         housing.Dispose();
     }
 }
@@ -754,6 +765,7 @@ public sealed class Plugin : IDalamudPlugin
 public sealed class KitConfiguration : IPluginConfiguration
 {
     public int Version { get; set; }
+    public bool AutoBid { get; set; }
     public bool HousingEnabled { get; set; } = true;
     public FriendListSettings Friends { get; set; } = new();
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
