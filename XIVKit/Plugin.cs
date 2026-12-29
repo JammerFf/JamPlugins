@@ -501,7 +501,8 @@ public sealed class Plugin : IDalamudPlugin
             configuration.AutoBid = auto;
             SaveSettings();
         }
-        DrawFeatureDescription("English FC plots only. Any price. Entries are final.");
+        DrawFeatureDescription("English FC entries including mixed wards. Any price. Entries are final.");
+        if (auto) DrawFeatureDescription(housingEnabled ? bid.Status : "Enable Housing to use FC entries.");
         ImGui.Spacing();
         ImGui.Separator();
         ImGui.Spacing();
