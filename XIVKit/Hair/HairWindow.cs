@@ -354,54 +354,75 @@ internal sealed partial class HairWindow : IDisposable
     }
     internal bool TryClose(){if(busy&&!requested){status="Wait for the current job.";return false;}try{RememberPreferences(true);if(active is not null)Clear();open=false;dialogs.Reset();return true;}catch(Exception e){status=e.Message;return false;}}
     internal void Toggle(){if(open)TryClose();else if(!disposed)open=true;}
-    int nativeProbeLabel;string nativeProbeMessage="";
+    int nativeProbeLabel,nativeProbeEpoch;string nativeProbeMessage="";
     bool testingOpen;readonly FileDialogManager probeDialogs=new();
-    internal void ToggleTesting(){if(disposed)return;testingOpen=!testingOpen;if(!testingOpen)probeDialogs.Reset();}
-    internal void CloseTesting(){testingOpen=false;probeDialogs.Reset();nativeProbeSets.Clear();nativeProbeMessage="";}
+    internal void ToggleTesting(){if(disposed)return;testingOpen=!testingOpen;if(!testingOpen){nativeProbeEpoch++;probeDialogs.Reset();}}
+    internal void CloseTesting(){testingOpen=false;nativeProbeEpoch++;probeDialogs.Reset();nativeProbeSets.Clear();nativeProbeMessage="";}
     readonly Dictionary<string,HairNativeProbeData.Set> nativeProbeSets=new(StringComparer.Ordinal);
     void StartNativeProbe()
     {
         var label=HairNativeProbeData.Labels[Math.Clamp(nativeProbeLabel,0,HairNativeProbeData.Labels.Length-1)];
-        nativeProbeMessage="Recording post-physics transforms for one second…";
+        string? source=requested?live.CorrectedProbeSource:HairNativeProbeData.NativeSource;
+        if(source is null){nativeProbeMessage="Wait for live correction to become active, or disable it for a native capture.";return;}
+        bool corrected=source!=HairNativeProbeData.NativeSource;
+        int epoch=nativeProbeEpoch,correctionGeneration=generation;
+        nativeProbeMessage=corrected?"Recording the actual corrected pose for one second.":"Recording native post-physics transforms for one second.";
+        void VerifySource(){
+            Alive();
+            if(!testingOpen||epoch!=nativeProbeEpoch||generation!=correctionGeneration||active is not null||PostPhysicsConflict())
+                throw new InvalidOperationException("Capture closed, appearance changed, or another posing plugin is active. Retry with a consistent capture source.");
+            if(corrected?(!requested||live.CorrectedProbeSource!=source):(requested||live.Running))
+                throw new InvalidOperationException("Live correction changed during capture. Retry once the desired source is stable.");
+        }
         Run(async()=>{
             IDisposable? lease=null;
+            HairNativeProbeData.Recorder? recorder=null;
             try{
-                var s=await framework.RunOnFrameworkThread(()=>{
-                    Alive();if(!testingOpen||requested||live.Running||active is not null||PostPhysicsConflict())throw new InvalidOperationException("Stop local correction, static previews, Brio and standalone LivePose before probing.");
-                    return Capture();
-                });
+                var s=await framework.RunOnFrameworkThread(()=>{VerifySource();return Capture();});
                 var hash=Hash(await Read(s.Hair,s.HairSource,PhybFile.MaxFileBytes));
                 var modelBytes=await Read(s.Model,s.ModelSource,64*1024*1024);var modelHash=Hash(modelBytes);
                 var modelNames=HairCollision.ModelBones(modelBytes).ToHashSet(StringComparer.Ordinal);
-                var done=new TaskCompletionSource<HairNativeProbeData.Bone[][]>(TaskCreationOptions.RunContinuationsAsynchronously);
-                var frames=new List<HairNativeProbeData.Bone[]>();long next=0;
+                recorder=new HairNativeProbeData.Recorder(()=>{
+                    VerifySource();
+                    return live.ReadNativeProbe(s.Player,s.ObjectId,modelNames,corrected);
+                });
                 await framework.RunOnFrameworkThread(()=>{
-                    Alive();if(!testingOpen||requested||live.Running||PostPhysicsConflict()||Capture()!=s)throw new InvalidOperationException("Hair changed before the capture started.");
-                    lease=dispatcher.Register(s.Player,false,()=>{
-                        if(done.Task.IsCompleted||!framework.IsInFrameworkUpdateThread)return;
-                        long now=Environment.TickCount64;if(now<next)return;next=now+100;
-                        try{Alive();if(!testingOpen||requested||live.Running)throw new InvalidOperationException("Probe closed or correction started.");frames.Add(live.ReadNativeProbe(s.Player,s.ObjectId,modelNames));if(frames.Count>=HairNativeProbeData.FramesPerSet)done.TrySetResult(frames.ToArray());}
-                        catch(Exception e){done.TrySetException(e);}
+                    VerifySource();if(Capture()!=s)throw new InvalidOperationException("Hair changed before the capture started.");
+                    if(corrected){
+                        if(scanned is not { } target||target.Snapshot!=s||target.HairHash!=hash||target.ModelHash!=modelHash)
+                            throw new InvalidOperationException("The active correction uses different hair resources. Wait for a rescan and retry.");
+                        // Observe the existing local solver, after its successful writes.
+                        // Never register another local physics hook while correction is live.
+                        lease=live.RegisterCorrectedProbe(s.Player,s.ObjectId,source,recorder);
+                    }else lease=dispatcher.Register(s.Player,false,()=>{
+                        if(framework.IsInFrameworkUpdateThread)recorder.Sample(Environment.TickCount64);
                     });
                 });
-                var capture=await done.Task.WaitAsync(TimeSpan.FromSeconds(6),lifetime.Token);
+                var capture=await recorder.Completion.WaitAsync(TimeSpan.FromSeconds(6),lifetime.Token);
                 await framework.RunOnFrameworkThread(()=>{
-                    Alive();if(!testingOpen||Capture()!=s)throw new InvalidOperationException("Hair changed during the capture.");
-                    var result=new HairNativeProbeData.Set(label,hash,modelHash,capture);if(!HairNativeProbeData.Valid(result))throw new InvalidOperationException("Probe frames changed or exceeded their bounds. Redraw and retry.");nativeProbeSets[label]=result;nativeProbeMessage=$"Captured {label}: {capture.Length} local native frames.";
+                    VerifySource();if(Capture()!=s)throw new InvalidOperationException("Hair changed during the capture.");
+                    var result=new HairNativeProbeData.Set(label,hash,modelHash,capture,source);
+                    if(!HairNativeProbeData.Valid(result))throw new InvalidOperationException("Probe frames changed or exceeded their bounds. Redraw and retry.");
+                    nativeProbeSets[label]=result;nativeProbeMessage=$"Captured {label}: {capture.Length} local {(corrected?"live-corrected":"native")} frames.";
                 });
-            }catch(Exception e){if(!disposed)await framework.RunOnFrameworkThread(()=>nativeProbeMessage=e is TimeoutException?"No safe post-physics callback received. Retry outside GPose.":e is InvalidOperationException?e.Message:"Native probe failed.");}
+            }catch(Exception e){if(!disposed)await framework.RunOnFrameworkThread(()=>nativeProbeMessage=e is TimeoutException?"No safe capture frames arrived. Retry with the selected source stable outside GPose.":e is InvalidOperationException?e.Message:"Native probe failed.");}
             finally{lease?.Dispose();}
         });
     }
     internal void DrawTesting()
     {
         if(disposed||!testingOpen)return;
-        bool show=true;ImGui.SetNextWindowSize(new Vector2(510,310),ImGuiCond.FirstUseEver);
+        bool show=true;ImGui.SetNextWindowSize(new Vector2(550,420),ImGuiCond.FirstUseEver);
         if(ImGui.Begin("Jamie Testing##XIVKitTesting",ref show)){
-        ImGui.TextWrapped("Disable correction and static previews; clear manual hair poses. Choose a label for your current hairstyle/variant, redraw, then capture. Reads only local hair/selected body transforms for one second. No pose edits or uploads.");
+        ImGui.TextWrapped("Choose a label for the current pose and hold that pose while capturing. For a live baseline, disable test PMP mods and enable live correction. For a native variant, turn live correction off and enable the desired PMP. Clear static previews and manual hair poses. Reads only local hair/selected body transforms; no pose edits or uploads.");
         ImGui.Combo("Diagnostic mode",ref nativeProbeLabel,HairNativeProbeData.Labels,HairNativeProbeData.Labels.Length);
-        ImGui.BeginDisabled(requested||live.Running||busy);
-        if(ImGui.Button("Capture native transforms"))StartNativeProbe();
+        var liveSource=live.CorrectedProbeSource;
+        ImGui.TextWrapped(requested?(liveSource is null?"Capture source: waiting for live correction to start.":$"Capture source: live-corrected ({(liveSource==HairNativeProbeData.LivePostSource?"post-physics":"framework")})."):"Capture source: native post-physics (correction disabled).");
+        bool posingConflict=PostPhysicsConflict();
+        if(posingConflict)ImGui.TextWrapped(PosingConflictGuidance());
+        if(active is not null)ImGui.TextWrapped("Clear the static preview before capturing.");
+        ImGui.BeginDisabled(busy||requested&&liveSource is null||!requested&&live.Running||active is not null||posingConflict);
+        if(ImGui.Button(requested?"Capture live-corrected transforms":"Capture native transforms"))StartNativeProbe();
         ImGui.EndDisabled();
         ImGui.BeginDisabled(nativeProbeSets.Count==0||busy);
         if(ImGui.Button("Save native probes (.json)"))probeDialogs.SaveFileDialog("Save native hair probes",".json","Native Hair Probe",".json",(ok,p)=>{
@@ -413,7 +434,9 @@ internal sealed partial class HairWindow : IDisposable
         ImGui.SameLine();if(ImGui.Button("Clear native probes")){nativeProbeSets.Clear();nativeProbeMessage="";}
         ImGui.EndDisabled();
         ImGui.TextWrapped($"{nativeProbeSets.Count}/3 modes captured. {nativeProbeMessage}");
-        probeDialogs.Draw();}ImGui.End();if(!show){testingOpen=false;probeDialogs.Reset();}
+        foreach(var set in HairNativeProbeData.Labels.Select(label=>nativeProbeSets.GetValueOrDefault(label)).OfType<HairNativeProbeData.Set>())
+            ImGui.TextDisabled($"{set.Label}: {(set.CaptureSource==HairNativeProbeData.NativeSource?"native":"live-corrected")}");
+        probeDialogs.Draw();}ImGui.End();if(!show){testingOpen=false;nativeProbeEpoch++;probeDialogs.Reset();}
     }
     internal void Draw()
     {

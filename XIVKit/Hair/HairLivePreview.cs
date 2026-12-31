@@ -67,6 +67,28 @@ internal sealed unsafe class HairLivePreview : IDisposable
     HairBoneSyncFrame? broadcastFrame;
     long nextBroadcastSample;
     readonly HairCalibrationCapture calibration=new();
+    // A diagnostic observer belongs to this local solver session, not a second
+    // physics lease. It only samples after Frame has completed all pose writes.
+    HairNativeProbeData.Recorder? correctedProbe;
+    internal string? CorrectedProbeSource{get{lock(gate)return running&&!disposed&&!remote
+        ?usePostPhysics?HairNativeProbeData.LivePostSource:HairNativeProbeData.LiveFrameworkSource:null;}}
+    internal IDisposable RegisterCorrectedProbe(ushort expectedIndex,ulong expectedId,string source,HairNativeProbeData.Recorder recorder)
+    {
+        lock(gate){
+            if(!framework.IsInFrameworkUpdateThread||disposed||remote||!running||identity is null||
+                playerIndex!=expectedIndex||objectId!=expectedId||CorrectedProbeSource!=source||correctedProbe is not null)
+                throw new InvalidOperationException("Live correction changed or is not ready. Retry after it becomes active.");
+            Reacquire(out _,out _,out _,out _,true);
+            correctedProbe=recorder;
+            return new CorrectedProbeLease(this,recorder);
+        }
+    }
+    sealed class CorrectedProbeLease(HairLivePreview owner,HairNativeProbeData.Recorder recorder):IDisposable
+    {
+        public void Dispose(){lock(owner.gate){if(ReferenceEquals(owner.correctedProbe,recorder)){
+            owner.correctedProbe=null;recorder.Abort("Corrected probe ended before all frames were captured.");
+        }}}
+    }
     public bool CalibrationActive{get{lock(gate)return calibration.Active;}}
     public int CalibrationClips{get{lock(gate)return calibration.ClipCount;}}
     public string CalibrationStatus{get{lock(gate)return calibration.Status;}}
@@ -196,8 +218,12 @@ internal sealed unsafe class HairLivePreview : IDisposable
             if(!running||disposed)return;
             if(remote&&(!ValidRemoteSettings(requested,parent)||hairALift is null||
                 parent!.ReverseRed!=hairALift.ReverseRed||parent.SuppressProne!=hairALift.SuppressProne))return;
-            settings=HairPoseSolver.Retune(settings,requested);
-            if(hairALift is { } current&&parent is not null)hairALift=HairPoseSolver.Retune(current,parent);
+            var tuned=HairPoseSolver.Retune(settings,requested);
+            var tunedLift=hairALift is { } current&&parent is not null?HairPoseSolver.Retune(current,parent):hairALift;
+            if(correctedProbe is not null&&(tuned!=settings||tunedLift!=hairALift)){
+                correctedProbe.Abort("Live settings changed during capture; retry with unchanged settings.");correctedProbe=null;
+            }
+            settings=tuned;hairALift=tunedLift;
         }
     }
 
@@ -550,8 +576,9 @@ internal sealed unsafe class HairLivePreview : IDisposable
 
     void Frame(hkaPose* body,hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel)
     {
-        if(hairALift is not null){FrameHairA(body,hair,bodyModel,hairModel);return;}
-        FrameChain(hair,bodyModel,hairModel,settings,Quaternion.Identity);
+        if(hairALift is not null)FrameHairA(body,hair,bodyModel,hairModel);
+        else FrameChain(hair,bodyModel,hairModel,settings,Quaternion.Identity);
+        correctedProbe?.Sample(Environment.TickCount64);
     }
     void FrameChain(hkaPose* hair,hkQsTransformf* bodyModel,hkQsTransformf* hairModel,HairPoseSolver.Settings chainSettings,Quaternion counter)
     {
@@ -665,11 +692,18 @@ internal sealed unsafe class HairLivePreview : IDisposable
         float? N(float x)=>float.IsFinite(x)?x:null;
         return [N(t.Translation.X),N(t.Translation.Y),N(t.Translation.Z),N(t.Rotation.X),N(t.Rotation.Y),N(t.Rotation.Z),N(t.Rotation.W),N(t.Scale.X),N(t.Scale.Y),N(t.Scale.Z)];
     }
-    internal HairNativeProbeData.Bone[] ReadNativeProbe(ushort expectedIndex,ulong expectedId,IReadOnlySet<string> modelNames)
+    internal HairNativeProbeData.Bone[] ReadNativeProbe(ushort expectedIndex,ulong expectedId,IReadOnlySet<string> modelNames,bool corrected=false)
     {
         lock(gate){
-            if(disposed||remote||running||!framework.IsInFrameworkUpdateThread||!client.IsLoggedIn||client.IsGPosing)
-                throw new InvalidOperationException("Stop live correction and leave GPose before probing.");
+            if(disposed||remote||running!=corrected||!framework.IsInFrameworkUpdateThread||!client.IsLoggedIn||client.IsGPosing)
+                throw new InvalidOperationException("Capture source changed or your local character is not available outside GPose.");
+            if(corrected){
+                if(correctedProbe is null||expectedIndex!=playerIndex||expectedId!=objectId)
+                    throw new InvalidOperationException("Corrected capture is no longer attached to this local solver session.");
+                // Re-read synchronized model space after the live solver has finished.
+                // The exact bound local body/hair identity must still match.
+                Reacquire(out _,out _,out _,out _,true);
+            }
             var player=objects.LocalPlayer;
             if(player is null||player.Address==0||player.ObjectIndex!=expectedIndex||(ulong)player.GameObjectId!=expectedId)
                 throw new InvalidOperationException("Local character changed during probe.");
@@ -705,6 +739,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
                 try{Pose(skeleton,part,out hair,out model);}catch(InvalidOperationException){continue;}
                 var h=FindNames(hair,modelOnly);
                 if(h.Count==0)continue;
+                if(corrected&&part!=hairPartial)throw new InvalidOperationException("Corrected hair partial changed during probe.");
                 if(++matches!=1)throw new InvalidOperationException("Ambiguous matching hair partial.");
                 if(hair->Skeleton->Bones.Length>HairNativeProbeData.MaxHairBones)throw new InvalidOperationException("Hair partial exceeds the diagnostic bone limit.");
                 var all=Enumerable.Range(0,hair->Skeleton->Bones.Length).Select(i=>hair->Skeleton->Bones[i].Name.String??string.Empty).Where(n=>n.Length is >0 and <=96).ToHashSet(StringComparer.Ordinal);
@@ -900,6 +935,7 @@ internal sealed unsafe class HairLivePreview : IDisposable
     void StopCore(string message,bool restore)
     {
         calibration.Abort("Live correction stopped or appearance changed; earlier completed clips kept.");
+        correctedProbe?.Abort("Live correction stopped or appearance changed; earlier probes kept.");correctedProbe=null;
         if(running)framework.Update-=OnUpdate;
         running=false;
         // Only unregister this session; the dispatcher retires its single hook outside the detour.

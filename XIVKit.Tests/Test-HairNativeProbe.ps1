@@ -6,7 +6,7 @@ $refs=[Collections.Generic.List[Microsoft.CodeAnalysis.MetadataReference]]::new(
 foreach($f in Get-ChildItem (Join-Path $PSHOME 'ref') -Filter '*.dll'){$refs.Add([Microsoft.CodeAnalysis.MetadataReference]::CreateFromFile($f.FullName))}
 $trees=[Collections.Generic.List[Microsoft.CodeAnalysis.SyntaxTree]]::new()
 foreach($f in @('HairNativeProbeTests.cs.txt','../XIVKit/Hair/HairNativeProbeData.cs')){$trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText([IO.File]::ReadAllText((Join-Path $PSScriptRoot $f))))}
-$trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText('global using System; global using System.IO; global using System.Linq; global using System.Collections.Generic;'))
+$trees.Add([Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree]::ParseText('global using System; global using System.IO; global using System.Linq; global using System.Collections.Generic; global using System.Threading.Tasks;'))
 $c=[Microsoft.CodeAnalysis.CSharp.CSharpCompilation]::Create('HairNativeProbeTests',$trees,$refs,[Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions]::new([Microsoft.CodeAnalysis.OutputKind]::ConsoleApplication).WithNullableContextOptions([Microsoft.CodeAnalysis.NullableContextOptions]::Enable))
 $out=Join-Path $PSScriptRoot '../artifacts/HairNativeProbeTests-compiled';[IO.Directory]::CreateDirectory($out)|Out-Null
 $dll=Join-Path $out 'HairNativeProbeTests.dll';$stream=[IO.File]::Open($dll,[IO.FileMode]::Create)

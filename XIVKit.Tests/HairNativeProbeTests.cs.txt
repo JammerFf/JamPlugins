@@ -6,6 +6,7 @@ class Test
  static int n;
  static void Check(bool ok,string name){if(!ok)throw new Exception(name);n++;}
  static bool Reject(Action a){try{a();return false;}catch(InvalidDataException){return true;}}
+ static bool RejectOrFault(Task<D.Bone[][]> task){try{task.GetAwaiter().GetResult();return false;}catch(InvalidOperationException){return true;}}
  static void Main(){
   float?[] t=[0,0,0,0,0,0,1,1,1,1];
   var body=new D.Bone("body","head","",t,t,null);var hair=new D.Bone("hair","helper","head",t,t,t);
@@ -28,7 +29,32 @@ class Test
   using var json=JsonDocument.Parse(D.Export([a,Make("Variant A"),Make("Variant B")]));var root=json.RootElement;
   Check(root.GetProperty("Schema").GetInt32()==1&&root.GetProperty("Sets").GetArrayLength()==3,"bounded export");
   Check(root.EnumerateObject().Select(p=>p.Name).SequenceEqual(new[]{"Schema","Components","Sets"}),"no actor metadata");
-  Check(root.GetProperty("Sets")[0].EnumerateObject().Select(p=>p.Name).SequenceEqual(new[]{"Label","PhysicsSha256","ModelSha256","Frames"}),"only labels hashes and frames serialized");
+  Check(root.GetProperty("Sets")[0].EnumerateObject().Select(p=>p.Name).SequenceEqual(new[]{"Label","PhysicsSha256","ModelSha256","Frames","CaptureSource"}),"only labels hashes frames and bounded source serialized");
+  Check(root.GetProperty("Sets")[0].GetProperty("CaptureSource").GetString()==D.NativeSource,"native capture default is explicit");
+  var live=a with{CaptureSource=D.LivePostSource};var fw=Make("Variant A") with{CaptureSource=D.LiveFrameworkSource};
+  Check(D.Valid(live)&&D.Valid(fw),"live captures accept same bounded format");
+  Check(!D.Valid(a with{CaptureSource="private player name"}),"no arbitrary capture source metadata");
+  using(var comparison=JsonDocument.Parse(D.Export([live,fw,Make("Variant B")]))){
+    var sets=comparison.RootElement.GetProperty("Sets");
+    Check(sets[0].GetProperty("CaptureSource").GetString()==D.LivePostSource&&sets[1].GetProperty("CaptureSource").GetString()==D.LiveFrameworkSource&&sets[2].GetProperty("CaptureSource").GetString()==D.NativeSource,"mix live/native in same export with exact source provenance");
+  }
+  // Model the sequence used by the real solver's Frame: update the synthetic
+  // pose then sample. The recorder must not read before being called, nor
+  // read again during the 100 ms cadence, after completion, or after failure.
+  int reads=0;float current=0;
+  var recorder=new D.Recorder(()=>{reads++;return [body,hair with{Model=[current,0,0,0,0,0,1,1,1,1]}];});
+  Check(reads==0&&!recorder.Completion.IsCompleted,"no eager sampling");
+  for(int i=0;i<8;i++){current=100+i;recorder.Sample(1000+i*100);current=-1;recorder.Sample(1001+i*100);}
+  var frames=recorder.Completion.GetAwaiter().GetResult();
+  Check(reads==D.FramesPerSet&&frames.Length==D.FramesPerSet,"8 bounded read-only samples");
+  Check(frames.Select((f,i)=>f[1].Model[0]==100+i).All(x=>x),"post-solver values retained and never recaptured at throttled times");
+  recorder.Sample(99999);recorder.Abort("ended");Check(reads==8&&recorder.Completion.IsCompletedSuccessfully,"completed capture cannot change");
+  var aborted=new D.Recorder(()=>{reads++;return [body,hair];});aborted.Sample(2000);aborted.Abort("source changed");aborted.Sample(99999);
+  Check(aborted.Completion.IsFaulted&&reads==9,"changed source aborts without another sample");
+  Check(RejectOrFault(aborted.Completion),"abort returns meaningful failure");
+  var failed=new D.Recorder(()=>{reads++;throw new InvalidOperationException("pose changed");});failed.Sample(2000);failed.Sample(3000);
+  Check(failed.Completion.IsFaulted&&reads==10,"reader failure is isolated, no retry");
+  Check(RejectOrFault(failed.Completion),"reader fault surfaces to capture caller");
   Console.WriteLine($"Hair native probe: {n} offline checks passed.");
  }
 }
