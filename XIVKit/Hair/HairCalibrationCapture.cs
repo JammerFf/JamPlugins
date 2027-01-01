@@ -32,6 +32,10 @@ internal sealed class HairCalibrationCapture
     internal bool Active=>binding is not null;
     internal int ClipCount=>clips.Count;
     internal string Status=>status;
+    internal string[] MissingLabels=>Labels.Where(l=>!clips.Any(c=>c.Label==l)).ToArray();
+    internal bool FitReady=>!Active&&MissingLabels.Length==0;
+    private static bool SameChains(HairPoseSolver.Chain[] a,HairPoseSolver.Chain[] b)
+        =>a.Length==b.Length&&a.Zip(b).All(pair=>pair.First.NamedBones.SequenceEqual(pair.Second.NamedBones,StringComparer.Ordinal)&&pair.First.Anchors.SequenceEqual(pair.Second.Anchors));
     internal bool Begin(string chosen,Binding candidate,long now)
     {
         if(Active){status="A capture is already running.";return false;}
@@ -40,6 +44,12 @@ internal sealed class HairCalibrationCapture
         {status="Hair assets have not been verified.";return false;}
         if(clips.Count>0&&clips[0].Binding.Asset!=candidate.Asset)
         {status="Hair or body assets changed. Save and clear this set before recording another.";return false;}
+        if(clips.Count>0){
+            var first=clips[0].Binding;
+            if(first.Settings!=candidate.Settings||first.Lift!=candidate.Lift||!SameChains(first.Chains,candidate.Chains)||first.ReferenceHead!=candidate.ReferenceHead||first.ReferenceTorso!=candidate.ReferenceTorso){
+                status="Correction settings or reference pose changed. Save and clear this set before recording another.";return false;
+            }
+        }
         binding=candidate;label=chosen;start=now+LeadInMs;next=start;frames.Clear();boneNames=null;status="Get into position: 2-second countdown.";return true;
     }
     static bool ValidHash(string s)=>s.Length==64&&s.All(Uri.IsHexDigit);
@@ -79,5 +89,11 @@ internal sealed class HairCalibrationCapture
         if(Active||clips.Count==0)throw new InvalidOperationException("Finish recording at least one clip before saving.");
         return JsonSerializer.SerializeToUtf8Bytes(new{Schema=1,CoordinateSpace="character model space (meters)",SampleIntervalMs=IntervalMs,Clips=clips.ToArray()},
             new JsonSerializerOptions{IncludeFields=true,WriteIndented=false});
+    }
+    // The fitter requires every reference pose. Partial sets may still be saved for local diagnosis.
+    internal byte[] ExportForFit()
+    {
+        if(!FitReady)throw new InvalidOperationException("Complete all calibration poses with one hairstyle and one set of live correction settings before fitting a native export.");
+        return Export();
     }
 }

@@ -16,9 +16,19 @@ public static class HairCollision
     static readonly Regex HairPath=new(@"^chara/human/(c[0-9]{4})/skeleton/hair/(h[0-9]{4})/phy_\1\2\.phyb$",RegexOptions.CultureInvariant);
     static readonly Regex BodyPath=new(@"^chara/human/(c[0-9]{4})/skeleton/base/b0001/phy_\1b0001\.phyb$",RegexOptions.CultureInvariant);
     static readonly Regex ModelPath=new(@"^chara/human/(c[0-9]{4})/obj/hair/(h[0-9]{4})/model/\1\2_hir\.mdl$",RegexOptions.CultureInvariant);
+    static readonly Regex HairSkeletonPath=new(@"^chara/human/(c[0-9]{4})/skeleton/hair/(h[0-9]{4})/skl_\1\2\.sklb$",RegexOptions.CultureInvariant);
+    static readonly Regex BodySkeletonPath=new(@"^chara/human/(c[0-9]{4})/skeleton/base/b0001/skl_\1b0001\.sklb$",RegexOptions.CultureInvariant);
     public static bool IsHairPhysics(string p)=>p.Length<200&&HairPath.IsMatch(p);
     public static bool IsBodyPhysics(string p)=>p.Length<200&&BodyPath.IsMatch(p);
     public static bool IsHairModel(string p)=>p.Length<200&&ModelPath.IsMatch(p);
+    public static bool IsHairSkeleton(string p)=>p.Length<200&&HairSkeletonPath.IsMatch(p);
+    public static bool IsBodySkeleton(string p)=>p.Length<200&&BodySkeletonPath.IsMatch(p);
+    public static string SkeletonForPhysics(string p)
+    {
+        if(!IsHairPhysics(p)&&!IsBodyPhysics(p))throw new InvalidDataException("Only a verified hair or body physics path identifies a skeleton.");
+        int slash=p.LastIndexOf('/');
+        return p[..(slash+1)]+"skl_"+p[(slash+5)..^5]+".sklb";
+    }
     static void Check(bool ok,string message="Unsupported hair physics layout."){if(!ok)throw new InvalidDataException(message);}
     static bool Finite(Vector3 v)=>float.IsFinite(v.X)&&float.IsFinite(v.Y)&&float.IsFinite(v.Z)&&v.LengthSquared()<4;
     static bool ValidSize(float r)=>float.IsFinite(r)&&r is >.001f and <.4f;

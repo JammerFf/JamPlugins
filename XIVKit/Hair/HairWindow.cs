@@ -145,7 +145,7 @@ internal sealed partial class HairWindow : IDisposable
             for(FileSystemInfo? e=new FileInfo(source);e!=null;e=e switch{FileInfo f=>f.Directory,DirectoryInfo d=>d.Parent,_=>null}) if((e.Attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked resources are unsupported.");
             long length=new FileInfo(source).Length;if(length<=0||length>max)throw new InvalidDataException("Unsupported resource size.");bytes=await File.ReadAllBytesAsync(source,lifetime.Token).ConfigureAwait(false);
         }else{
-            if(!(HairCollision.IsHairPhysics(source)||HairCollision.IsBodyPhysics(source)||HairCollision.IsHairModel(source))||Path.GetExtension(source)!=Path.GetExtension(path))throw new InvalidDataException("Unexpected game resource path.");
+            if(!(HairCollision.IsHairPhysics(source)||HairCollision.IsBodyPhysics(source)||HairCollision.IsHairModel(source)||HairCollision.IsHairSkeleton(source)||HairCollision.IsBodySkeleton(source))||Path.GetExtension(source)!=Path.GetExtension(path))throw new InvalidDataException("Unexpected game resource path.");
             bytes=await framework.RunOnFrameworkThread(()=>data.GetFile(source)?.Data??throw new FileNotFoundException("Couldn't read the active game resource."));
         }
         if(bytes.Length<=0||bytes.Length>max)throw new InvalidDataException("Unsupported resource size.");return bytes;
@@ -459,11 +459,12 @@ internal sealed partial class HairWindow : IDisposable
                 else ImGui.TextWrapped("Other XIVKit users with sync enabled see smooth local correction.");
             }
             if(requested&&syncEnabled)ImGui.TextWrapped(syncStatus);
+            DrawNativeExporter();
             patchInstaller.Draw();
             if(requested&&!live.Running&&!busy&&ImGui.Button("Retry / rescan")){autoGate.Reset();nextAutoCheck=0;}
             ImGui.BeginDisabled(busy);
             if(ImGui.CollapsingHeader("Advanced live settings")){
-                    ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics and cannot be saved as a static PMP. Clear manual posing offsets. Mesh envelopes account for ordinary current bone scaling; extreme scales or unsupported reference skeletons may still be refused.");
+                    ImGui.TextWrapped("Local player only, outside GPose. Live pose correction is independent of native physics; the calibrated native exporter approximates it where a matching fit exists. Clear manual posing offsets. Mesh envelopes account for ordinary current bone scaling; extreme scales or unsupported reference skeletons may still be refused.");
                     if(scanned is { } scan)ImGui.TextDisabled($"{scan.LiveChains.Length} compatible back chain(s); {scan.MeshSamples.Length} mesh samples.");
                     bool running=live.Running,tuningChanged=false;
                     bool ModeCheckbox(string label,ref bool value){
@@ -518,8 +519,8 @@ internal sealed partial class HairWindow : IDisposable
                     if(live.Running)ImGui.TextDisabled($"Corrected bones: {live.CorrectedBones}");
                 }
                 // Static physics experiments are not exposed in the live correction UI.
-                if(ImGui.CollapsingHeader("Export solver changes as PMP (testing)")){
-                    ImGui.TextWrapped("Step 1: sample native hair and the live solver output. PMP export is not implemented yet. Record one pose at a time with the recommended live correction enabled; keep your hair/body and settings unchanged.");
+                if(ImGui.CollapsingHeader("Pose capture diagnostics (testing)")){
+                    ImGui.TextWrapped("Record native and live solver calibration samples for future fitting. Keep the hair/body and settings unchanged. Use Export native hair as PMP above for the matching calibrated export.");
                     ImGui.BeginDisabled(live.CalibrationActive);
                     ImGui.Combo("Pose to capture",ref calibrationLabel,HairCalibrationCapture.Labels,HairCalibrationCapture.Labels.Length);
                     ImGui.BeginDisabled(!live.Running||scanned is null||live.CalibrationClips>=HairCalibrationCapture.MaxClips);
