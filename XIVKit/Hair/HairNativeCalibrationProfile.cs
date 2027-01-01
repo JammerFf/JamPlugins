@@ -14,7 +14,7 @@ internal static class HairNativeCalibrationProfile
     internal sealed record Anchor(string Bone,float[] Offset);
     internal sealed record Profile(int Schema,string Kind,Fingerprint Source,HairPoseSolver.Settings Settings,HairPoseSolver.HairALiftSettings Lift,
         string SyntheticHash,string BasePhysicsHash,string ExpectedModelHash,string ExpectedSkeletonHash,string ExpectedPhysicsHash,
-        Anchor[] Anchors,Plane[] Planes,Sphere[] Spheres);
+        Anchor[] Anchors,Plane[] Planes,Sphere[] Spheres,string? ActiveBodySkeletonHash=null);
 
     static void Check([System.Diagnostics.CodeAnalysis.DoesNotReturnIf(false)] bool yes,string message){if(!yes)throw new InvalidDataException(message);}
     static bool Digest(string? value)=>value is { Length:64 }&&value.All(c=>c is >= '0' and <= '9' or >= 'A' and <= 'F');
@@ -26,8 +26,9 @@ internal static class HairNativeCalibrationProfile
         Profile? p;
         try{p=JsonSerializer.Deserialize<Profile>(bytes,new JsonSerializerOptions{MaxDepth=12,AllowDuplicateProperties=false,UnmappedMemberHandling=JsonUnmappedMemberHandling.Disallow});}
         catch(JsonException){throw new InvalidDataException("Invalid or incompatible calibration profile.");}
-        Check(p is {Schema:1,Kind:"XIVKit.NativeHairCalibrationProfile",Source:not null,Settings:not null,Lift:not null,Anchors:not null,Planes:not null,Spheres:not null},"Unsupported native export calibration profile.");
+        Check(p is {Schema:1 or 2,Kind:"XIVKit.NativeHairCalibrationProfile",Source:not null,Settings:not null,Lift:not null,Anchors:not null,Planes:not null,Spheres:not null},"Unsupported native export calibration profile.");
         var q=p!;Check(new[]{q.Source.ModelHash,q.Source.HairHash,q.Source.BodyHash,q.Source.SkeletonHash,q.Source.BodySkeletonHash,q.SyntheticHash,q.BasePhysicsHash,q.ExpectedModelHash,q.ExpectedSkeletonHash,q.ExpectedPhysicsHash}.All(Digest),"Invalid calibration fingerprints.");
+        Check(q.Schema==1?q.ActiveBodySkeletonHash is null:Digest(q.ActiveBodySkeletonHash)&&q.ActiveBodySkeletonHash!=q.Source.BodySkeletonHash,"Invalid active/reference body skeleton binding.");
         Check(q.Anchors.Length<=3&&q.Anchors.All(a=>a is not null&&(a.Bone is "j_kami_a" or "j_sako_l" or "j_sako_r"))&&q.Anchors.Select(a=>a.Bone).Distinct().Count()==q.Anchors.Length,"Invalid calibrated anchor set.");
         foreach(var a in q.Anchors)_=Vec(a.Offset,.66f);
         Check(q.Planes.Length is >=1 and <=6&&q.Spheres.Length<=8&&q.Planes.Length+q.Spheres.Length<=14,"Unsupported calibration contact count.");
@@ -49,10 +50,29 @@ internal static class HairNativeCalibrationProfile
         var bytes=new byte[(int)s.Length];s.ReadExactly(bytes);return Parse(bytes);
     }
 
+    // A fitted reference can intentionally be the stock rig while the actual character uses
+    // a known, separately fingerprinted modified rig. Never treat a different active rig
+    // as equivalent or silently replace it with a reference.
+    internal static byte[] SelectBodyReference(Profile p,byte[] active,byte[]? stock)
+    {
+        Check(NativeHairExport.Hash(active)==(p.ActiveBodySkeletonHash??p.Source.BodySkeletonHash),
+            "Active body skeleton does not match the calibration. Restore the calibrated rig or refit.");
+        if(p.Schema==1)return active;
+        Check(stock is not null&&NativeHairExport.Hash(stock)==p.Source.BodySkeletonHash,
+            "The original stock fitting reference does not match this calibration.");
+        return stock!;
+    }
+
     internal static void VerifyInputs(Profile p,NativeHairExport.Assets a,HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings lift)
     {
         Check(p.Settings==settings&&p.Lift==lift,"The current live correction settings do not match this calibration profile. Restore the calibrated settings or fit a new profile.");
-        Check(a.BodySkeleton is not null&&p.Source==new Fingerprint(NativeHairExport.Hash(a.Model),NativeHairExport.Hash(a.HairPhysics),NativeHairExport.Hash(a.BodyPhysics),NativeHairExport.Hash(a.Skeleton),NativeHairExport.Hash(a.BodySkeleton!)),"The current hair/body assets do not match this calibration. Disable previously exported PMP mods, keep the original hair/body mods enabled, and redraw.");
+        var mismatch=new List<string>();
+        if(NativeHairExport.Hash(a.Model)!=p.Source.ModelHash)mismatch.Add("hair model");
+        if(NativeHairExport.Hash(a.HairPhysics)!=p.Source.HairHash)mismatch.Add("hair physics");
+        if(NativeHairExport.Hash(a.BodyPhysics)!=p.Source.BodyHash)mismatch.Add("body physics");
+        if(NativeHairExport.Hash(a.Skeleton)!=p.Source.SkeletonHash)mismatch.Add("hair skeleton");
+        if(a.BodySkeleton is null||NativeHairExport.Hash(a.BodySkeleton)!=p.Source.BodySkeletonHash)mismatch.Add("body fitting reference");
+        Check(mismatch.Count==0,"Calibration mismatch: "+string.Join(", ",mismatch)+". Restore the calibrated assets, disable previous exported PMP mods, and redraw.");
     }
 
     internal static NativeHairExport.Result Build(Profile p,NativeHairExport.Assets a,HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings lift,CancellationToken cancel)

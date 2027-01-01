@@ -69,7 +69,12 @@ internal sealed partial class HairWindow
                 async Task<NativeHairExport.Assets> LoadAssets()
                 {
                     var (hair,body,model)=await ReadAll(bundle.s);
-                    var sk=await Read(bundle.hs,bundle.HairSource,16*1024*1024);var bsk=await Read(bundle.bs,bundle.BodySource,16*1024*1024);
+                    var sk=await Read(bundle.hs,bundle.HairSource,16*1024*1024);
+                    var activeBodySkeleton=await Read(bundle.bs,bundle.BodySource,16*1024*1024);
+                    // Schema 2 pins the active modded rig and the separately fitted vanilla reference.
+                    // Read only the same game-resource path directly from the game data.
+                    var stock=profile.Schema==2?await Read(bundle.bs,bundle.bs,16*1024*1024):null;
+                    var bsk=HairNativeCalibrationProfile.SelectBodyReference(profile,activeBodySkeleton,stock);
                     return new(model,sk,hair,body,bundle.s.Model,bundle.s.Hair,bundle.hs,Hash(sk),Hash(bsk),bsk);
                 }
                 void VerifySnapshot()
