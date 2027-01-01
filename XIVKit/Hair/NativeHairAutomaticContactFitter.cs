@@ -5,7 +5,7 @@ internal static partial class NativeHairLiftFitter
     // Deterministic, capture-free search over a quasi-static projected same-chain model.
     // Contacts are ordinary native plane/sphere constraints; no runtime transforms are written.
     internal sealed record AutomaticContactMetric(string Group,int Count,float BeforeRootCm,float AfterRootCm,float BeforeTipCm,float AfterTipCm,float MaxRootDriftCm,float MaxTipSwingDeg);
-    internal sealed record AutomaticContactReport(string Scope,int Samples,int Planes,int Spheres,float TrainBefore,float TrainAfter,float HeldBefore,float HeldAfter,AutomaticContactMetric[] Metrics){ public bool UsedConservativeFallback { get; init; } }
+    internal sealed record AutomaticContactReport(string Scope,int Samples,int Planes,int Spheres,float TrainBefore,float TrainAfter,float HeldBefore,float HeldAfter,AutomaticContactMetric[] Metrics){ public bool UsedConservativeFallback { get; init; } public bool UsedCarrierOnly { get; init; } public bool UsedTurnOnly { get; init; } }
     internal sealed record AutomaticContactResult(NativeHairExport.Result Result,AutomaticContactReport Report,HairNativeCalibrationProfile.Anchor[] Anchors,HairNativeCalibrationProfile.Plane[] Planes,HairNativeCalibrationProfile.Sphere[] Spheres);
     private sealed record ACShape(int Node,string Bone,Vector3 V,float Value,bool Sphere);
     private sealed record ACFrame(F Fm,Vector3 BaseRoot,Vector3 BaseTip,Vector3 Goal,Vector3 GoalAxis,Vector3 Back,bool Held,bool Validation,bool Guard,float Weight);
@@ -80,12 +80,18 @@ internal static partial class NativeHairLiftFitter
         cancel.ThrowIfCancellationRequested();
         var body=assets.BodySkeleton??throw new InvalidDataException("A verified body fitting skeleton is required.");
         var synthetic=NativeHairSyntheticCalibration.Generate(assets,body,settings,lift);
+        var initial=NativeHairExport.ReadCapture(synthetic,assets);
+        if(!initial.HasLift){
+            Check(initial.HasTurn&&lift.ChainRotation>0,"The source solver predicts no material lift or turn at these settings; no correction PMP is needed.");
+            var turnOnly=NativeHairExport.BuildExperimentalPriorTurnCandidate(assets,lift,true);
+            return new(turnOnly,new AutomaticContactReport("No material synthetic lift (2 mm resolution); turn-only native candidate.",initial.Samples.Length,0,0,0,0,0,0,[]){UsedTurnOnly=true},[],[],[]);
+        }
         var fit=FitSameChainVirtualPlan(synthetic,assets,body,true);
         Check(fit.Diagnostics.NumericalBounded,"Source-only carrier fit was not bounded.");
-        var baseResult=NativeHairExport.BuildSameChainVirtualCandidate(assets,synthetic,fit.Plan,lift,fit.VirtualLeverMultiplier,true,fit.ZeroTipAnimation);
+        var baseResult=NativeHairExport.BuildSameChainVirtualCandidate(assets,synthetic,fit.Plan,lift,fit.VirtualLeverMultiplier,true,fit.ZeroTipAnimation,initial.HasTurn);
         cancel.ThrowIfCancellationRequested();
         var sweep=NativeHairSyntheticCalibration.GenerateContactSweep(assets,body,settings,lift);
-        var r=ReadBodyReference(body,assets.BodyPhysics);var cap=NativeHairExport.ReadCapture(sweep,assets);var all=Frames(cap,r,false);
+        var r=ReadBodyReference(body,assets.BodyPhysics);var cap=NativeHairExport.ReadCapture(sweep,assets);var all=Frames(cap,r,false,true);
         var g=new Vector3(fit.Plan.GuideP[0],fit.Plan.GuideP[1],fit.Plan.GuideP[2]);float len=Vector3.Distance(g,r.HairAP),ell=r.HairBLocalP.Length()*fit.VirtualLeverMultiplier;
         A[] Anch(int node){var a=fit.Plan.Anchors.Where(x=>x.Node==node).ToArray();float sum=a.Sum(x=>x.Stiffness);return a.Select(x=>new A(x.Bone,x.Stiffness/sum,new(x.Offset[0],x.Offset[1],x.Offset[2]))).ToArray();}
         var root=Anch(1);var tip=Anch(2);float ratio=fit.Plan.Anchors.Where(x=>x.Node==2).Sum(x=>x.Stiffness)/fit.Plan.Anchors.Where(x=>x.Node==1).Sum(x=>x.Stiffness);
@@ -199,17 +205,25 @@ internal static partial class NativeHairLiftFitter
             if(best.Add is not null){shapes.AddRange(best.Add);current=best.Pred!;}
         }
         for(int i=0;i<indexed.Length;i++){var f=indexed[i];current[i]=ACRun(f,f.BaseRoot,f.BaseTip,g,len,ell,shapes);}
-        if(!(shapes.Count>0&&Score(current,0)<baseline&&Score(current,2)<=heldBase*1.025f&&Guard(current,true))){if(clearanceFirst)throw new ClearanceFitRejectedException();throw new InvalidDataException("Automatic contact fit could not satisfy the source-only clearance and motion guards; no PMP was written.");}
+        bool carrierOnly=false;
+        if(!(shapes.Count>0&&Score(current,0)<baseline&&Score(current,2)<=heldBase*1.025f&&Guard(current,true))){
+            if(clearanceFirst)throw new ClearanceFitRejectedException();
+            // Sub-2cm requests may already be adequately represented by the fitted carrier.
+            // Do not invent contacts just to achieve a positive synthetic percentage.
+            if(lift.Amount<=.020001f&&fit.Diagnostics.BehaviorPassed&&fit.Diagnostics.HeldMetrics.All(m=>m.NamedStressWorstPositionRmsCm<=Math.Max(1.5f,lift.Amount*125f)&&m.NamedStressWorstAxisRmsDeg<=15f)&&Guard(before,true)){
+                shapes.Clear(); current=before.ToArray(); carrierOnly=true;
+            }else throw new InvalidDataException("Automatic contact fit could not satisfy the source-only clearance and motion guards; no PMP was written.");
+        }
         var planes=shapes.Where(s=>!s.Sphere).Select((s,i)=>new HairNativeCalibrationProfile.Plane(s.Node,"ac_plane"+i,s.Bone,V(s.V),s.Value)).ToArray();
         var spheres=shapes.Where(s=>s.Sphere).Select((s,i)=>new HairNativeCalibrationProfile.Sphere(s.Node,"ac_sphere"+i,s.Bone,V(s.V),s.Value)).ToArray();
         var offsets=Array.Empty<HairNativeCalibrationProfile.Anchor>();
-        var result=HairNativeCalibrationProfile.ApplyContacts(baseResult,offsets,planes,spheres,null,cancel);
+        var result=carrierOnly?baseResult:HairNativeCalibrationProfile.ApplyContacts(baseResult,offsets,planes,spheres,null,cancel);
         var metrics=indexed.Select((f,i)=>(f,i)).Where(x=>x.f.Held).GroupBy(x=>x.f.Fm.Label).Select(gr=>{
             float R(ACPair[] p)=>100*MathF.Sqrt(gr.Average(x=>Vector3.DistanceSquared(p[x.i].Root,x.f.Goal)));
             float T(ACPair[] p)=>100*MathF.Sqrt(gr.Average(x=>Vector3.DistanceSquared(ACUnit(p[x.i].Tip-p[x.i].Root,x.f.GoalAxis)*ell,x.f.GoalAxis*ell)));
             return new AutomaticContactMetric(gr.Key,gr.Count(),R(before),R(current),T(before),T(current),100*gr.Max(x=>Vector3.Distance(before[x.i].Root,current[x.i].Root)),gr.Max(x=>ACAngle(before[x.i].Tip-before[x.i].Root,current[x.i].Tip-current[x.i].Root)));
         }).ToArray();
-        var report=new AutomaticContactReport("Synthetic source-only fixed-length projection; not verified native Havok simulation.",indexed.Length,planes.Length,spheres.Length,baseline,Score(current,0),heldBase,Score(current,2),metrics){UsedConservativeFallback=!clearanceFirst};
+        var report=new AutomaticContactReport("Synthetic source-only fixed-length projection; not verified native Havok simulation.",indexed.Length,planes.Length,spheres.Length,baseline,Score(current,0),heldBase,Score(current,2),metrics){UsedConservativeFallback=!clearanceFirst,UsedCarrierOnly=carrierOnly};
         return new(result,report,offsets,planes,spheres);
     }
 }

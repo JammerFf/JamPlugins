@@ -22,10 +22,10 @@ internal static partial class NativeHairLiftFitter
         // Ridge scaled to procedural sample count so denser arbitrary sweeps cannot force larger changes.
         float ridge=8*MathF.Sqrt(all.Length/135f);for(int i=0;i<aa.Length;i++)for(int k=0;k<3;k++){int j=i*3+k;M[j,j]+=ridge*ridge;B[j]+=ridge*ridge*Get(aa[i].Offset,k);}var v=Solve(M,B);var a=aa.Select((z,i)=>z with{Offset=new((float)v[3*i],(float)v[3*i+1],(float)v[3*i+2])}).ToArray();return a.Any(z=>!Finite(z.Offset)||z.Offset.Length()>.60f)||a.Select((z,i)=>Vector3.Distance(z.Offset,aa[i].Offset)).Max()>.03f?null:a;
     }
-    internal static TemplatePriorResult FitSyntheticTemplateV2(byte[] synthetic,NativeHairExport.Assets assets,byte[] bodySkeleton)
+    internal static TemplatePriorResult FitSyntheticTemplateV2(byte[] synthetic,NativeHairExport.Assets assets,byte[] bodySkeleton,bool adaptive=false)
     {
-        var old=FitSyntheticTemplate(synthetic,assets,bodySkeleton);if(!old.Plan.ExperimentalPreviewEligible)return old;
-        var cap=NativeHairExport.ReadCapture(synthetic,assets);var r=ReadBodyReference(bodySkeleton,assets.BodyPhysics);var all=Frames(cap,r,false);var severe=all.Where(f=>f.Label=="Prone / head movement").OrderByDescending(f=>f.Lift).Take(Math.Max(3,all.Count(f=>f.Label=="Prone / head movement")/3)).ToArray();float request=old.Diagnostics.SevereSolverLiftCm*.01f;
+        var old=FitSyntheticTemplate(synthetic,assets,bodySkeleton,adaptive);if(!old.Plan.ExperimentalPreviewEligible)return old;
+        var cap=NativeHairExport.ReadCapture(synthetic,assets);var r=ReadBodyReference(bodySkeleton,assets.BodyPhysics);var all=Frames(cap,r,false,adaptive);var severe=all.Where(f=>f.Label=="Prone / head movement").OrderByDescending(f=>f.Lift).Take(Math.Max(3,all.Count(f=>f.Label=="Prone / head movement")/3)).ToArray();float request=old.Diagnostics.SevereSolverLiftCm*.01f;
         var gg=old.Plan.GuideP;var gq=old.Plan.GuideQ;var gp=new Vector3(gg[0],gg[1],gg[2]);var g=new Geom(gp,Vector3.Distance(gp,r.HairAP),new(gq[0],gq[1],gq[2],gq[3]),0,0,0);
         var a0=Enumerable.Range(1,3).Select(i=>{var a=old.Plan.Anchors.Where(x=>x.Node==i).ToArray();float sum=a.Sum(x=>x.Stiffness);return a.Select(x=>new A(x.Bone,x.Stiffness/sum,new(x.Offset[0],x.Offset[1],x.Offset[2]))).ToArray();}).ToArray();
         // Limited ray retargeting, not a 6.5cm displacement: high ridge and exact fixed guide circle constrain actual change to a few mm.

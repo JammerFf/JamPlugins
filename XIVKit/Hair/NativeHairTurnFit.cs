@@ -59,7 +59,7 @@ internal static partial class NativeHairExport
             var required=new[]{"Standing neutral","Standing look left","Standing look right","Prone / head movement","Sitting / head movement"};
             return rms.Values.Sum()+3*required.Max(k=>rms[k]);
         }
-        internal static FitReport Fit(Rig rig,Capture cap,bool syntheticTorsoPair=false)
+        internal static FitReport Fit(Rig rig,Capture cap,bool syntheticTorsoPair=false,bool exactTarget=false,Func<FitReport,bool>? guard=null)
         {
             var world=World(rig);var root=Relative(world[cap.Chain[0]],world["j_kao"]);
             var available=AnchorBones.Where(n=>cap.Samples.All(s=>s.Baseline.ContainsKey(n))).ToArray();
@@ -71,7 +71,7 @@ internal static partial class NativeHairExport
                     var q=s.Corrected[cap.Chain[0]].Q;
                     // A small sign-preserving margin avoids persistent under-turn without changing low-yaw/neutral guards.
                     float fade=Math.Clamp((MathF.Abs(s.RedAngle)-15f)/20f,0f,1f);fade=fade*fade*(3f-2f*fade);
-                    float extra=MathF.Sign(s.RedAngle)*4f*fade;
+                    float extra=exactTarget?0:MathF.Sign(s.RedAngle)*4f*fade;
                     q=Unit(q*Quaternion.CreateFromAxisAngle(Vector3.UnitX,extra*MathF.PI/180f));
                     var desired=Vector3.Transform(radial,q);
                     var axis=Unit(s.Baseline[cap.Chain[1]].P-s.Baseline[cap.Chain[0]].P);
@@ -100,11 +100,14 @@ internal static partial class NativeHairExport
                 }
             }
             Check(shortlist.Count>0,"No bounded nonsingular two-anchor turn fit; record more representative poses.");
-            var best=shortlist.OrderBy(x=>x.Cost).First();
             var critical=new[]{"Standing neutral","Standing look left","Standing look right","Prone / head movement","Sitting / head movement"};
-            bool pass=critical.All(k=>best.Held[k]<=8f&&best.Stress[k]<=13f)&&best.Stress.Values.Max()<=20f&&best.Held.Where(x=>x.Key.StartsWith("Feedback ")).All(x=>x.Value<=8f&&best.Stress[x.Key]<=13f);
-            return new(cap.Chain[0],best.Bones,best.Weights,best.Offsets.Select(V).ToArray(),V(best.GuideP),Q(best.GuideQ),best.BendSign,best.MinDist,best.MaxOffset,best.Held,best.Stress,pass,
-                pass?"Offline candidate: verify native turn, lift, and recovery in game before sharing.":"Fit error too large; no native turn mod emitted.");
+            foreach(var best in shortlist.OrderBy(x=>x.Cost)){
+                bool pass=critical.All(k=>best.Held[k]<=8f&&best.Stress[k]<=13f)&&best.Stress.Values.Max()<=20f&&best.Held.Where(x=>x.Key.StartsWith("Feedback ")).All(x=>x.Value<=8f&&best.Stress[x.Key]<=13f);
+                var report=new FitReport(cap.Chain[0],best.Bones,best.Weights,best.Offsets.Select(V).ToArray(),V(best.GuideP),Q(best.GuideQ),best.BendSign,best.MinDist,best.MaxOffset,best.Held,best.Stress,pass,
+                    pass?"Offline candidate: verify native turn, lift, and recovery in game before sharing.":"Fit error too large; no native turn mod emitted.");
+                if(guard is null||guard(report))return report;
+            }
+            throw new InvalidDataException("No source turn fit satisfied native cone, ray and held-out motion bounds.");
         }
     }
 }

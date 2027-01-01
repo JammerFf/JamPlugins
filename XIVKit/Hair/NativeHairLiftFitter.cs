@@ -58,16 +58,16 @@ internal static partial class NativeHairLiftFitter
         var chains=ph.Simulators.SelectMany(s=>s.Chains).Where(c=>c.Nodes.Select(n=>n.Bone.Text).SequenceEqual(new[]{"j_kami_a","j_kami_b",""})).ToArray();Check(chains.Length==1,"Expected one native body Hair A/B chain.");var tip=chains[0].LastBoneOffset;Check(Finite(tip)&&tip.Length() is >.005f and <.45f,"Invalid native Hair B tip.");
         var alignment=ph.Collision.Capsules.Where(c=>c.Name.Text=="x_twist"&&c.Radius is >.005f and <.2f).ToArray();var hash=Hash(skeleton);return new(r.p,r.q,r.t,r.tq,tip,hash,"legacy-0031-body-reference:"+hash,alignment.Length==1?alignment[0].Radius:null);
     }
-    private static F[] Frames(NativeHairExport.Capture c,BodyReference r,bool core)
+    private static F[] Frames(NativeHairExport.Capture c,BodyReference r,bool core,bool adaptive=false)
     {
         var result=new List<F>();foreach(var s in c.Samples){
             if(core&&s.Label is not ("Standing neutral" or "Idle swaying" or "Sitting / head movement" or "Prone / head movement"))continue;
             if(!s.Baseline.TryGetValue("j_kami_a",out var a)||!s.Corrected.TryGetValue("j_kami_a",out var b)||!s.Baseline.ContainsKey("j_sebo_c"))throw new InvalidDataException("Missing recorded Hair A/torso; lift capture unsupported.");
             Check(Vector3.Distance(b.P-a.P,s.AppliedLift)<.003f&&Angle(a.Q,b.Q)<.5f,"Recorded Hair A correction is not a pure translation; cannot isolate native lift.");
             Check(Vector3.Distance(a.P,r.HairAP)<.008f,"Recorded Hair A baseline position differs from verified bind; translation/scaled pose layout unsupported.");
-            Check(s.AppliedLift.Length()<.45f,"Lift exceeds prototype reach.");result.Add(new(s.Label,s.Index,s.Baseline,b.P,b.Q,s.AppliedLift.Length()));
+            Check(s.AppliedLift.Length()<(adaptive?.450001f:.45f),"Lift exceeds prototype reach.");result.Add(new(s.Label,s.Index,s.Baseline,b.P,b.Q,s.AppliedLift.Length()));
         }
-        Check(result.GroupBy(s=>s.Label).All(g=>g.Count()>=10)&&result.Any(f=>f.Lift>.006f)&&result.Any(f=>f.Lift<.002f),"Need captured neutral and lifted samples.");return result.ToArray();
+        Check(result.GroupBy(s=>s.Label).All(g=>g.Count()>=10)&&result.Any(f=>f.Lift>(adaptive?.002f:.006f))&&(adaptive||result.Any(f=>f.Lift<.002f)),"Need captured neutral and lifted samples.");return result.ToArray();
     }
     private static F[] Downsample(F[] data,int perClip)=>data.GroupBy(f=>f.Label).SelectMany(g=>{var a=g.ToArray();return Enumerable.Range(0,Math.Min(perClip,a.Length)).Select(i=>a[(int)Math.Round(i*(a.Length-1.0)/Math.Max(1,Math.Min(perClip,a.Length)-1))]);}).ToArray();
     private static double[] Solve(double[,] a,double[] b)

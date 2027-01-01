@@ -5,14 +5,14 @@ internal static partial class NativeHairExport
     // Private next hypothesis: keep HairA a MOVING NONROOT node.
     // Replace only the generated unweighted physical tail with a virtual tip.
     internal static Result BuildSameChainVirtualCandidate(Assets assets,byte[] calibration,LiftPlan plan,
-        HairPoseSolver.HairALiftSettings settings,float virtualLeverMultiplier,bool explicitlyAllowPreview,bool zeroTipAnimation=false)
+        HairPoseSolver.HairALiftSettings settings,float virtualLeverMultiplier,bool explicitlyAllowPreview,bool zeroTipAnimation=false,bool includeTurn=true)
     {
         Check(explicitlyAllowPreview&&plan.ExperimentalPreviewEligible&&!plan.CandidatePassed,
             "The same-chain virtual orientation design is experimental only.");
         Check(float.IsFinite(virtualLeverMultiplier)&&virtualLeverMultiplier is >=1 and <=4,"Unsupported virtual tip lever.");
         Check(plan.Anchors.All(x=>x.Node is 1 or 2)&&plan.Anchors.Any(x=>x.Node==1)&&plan.Anchors.Any(x=>x.Node==2),
             "Need a fitted carrier and orientation ray, with no third-node force.");
-        var built=BuildCandidate(assets,calibration,true,plan,allowExperimentalLift:true,experimentalTurnPriorSettings:settings);
+        var built=BuildCandidate(assets,calibration,includeTurn,plan,allowExperimentalLift:true,experimentalTurnPriorSettings:includeTurn?settings:null);
         var rig=ReadLegacyRig(built.Skeleton);var source=Strict(built.Physics);
         var cap=ReadCapture(calibration,assets);var original=Strict(assets.HairPhysics);var oldRig=ReadLegacyRig(assets.Skeleton);
         var (oldSim,_)=FindOriginal(original,oldRig,cap,HairCollision.ModelBones(assets.Model));
