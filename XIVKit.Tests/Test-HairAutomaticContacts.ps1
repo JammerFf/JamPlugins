@@ -25,4 +25,12 @@ $dirs=$t.GetMethod('ACDirections',$flags)
 $x=$dirs.Invoke($null,[object[]]@(72));$y=$dirs.Invoke($null,[object[]]@(72))
 Check ($x.Length -eq 72 -and @($x|Where-Object {[Math]::Abs($_.Length()-1) -gt .00001}).Count -eq 0) 'bounded unit direction sweep'
 Check (($x|ConvertTo-Json -Compress) -eq ($y|ConvertTo-Json -Compress)) 'deterministic direction sweep'
+$weight=$t.GetMethod('ACPosteriorWeight',$flags)
+$bias=$t.GetMethod('ACClearanceBias',$flags)
+Check ($weight.Invoke($null,[object[]]@('Sitting / head movement')) -gt $weight.Invoke($null,[object[]]@('Standing neutral'))) 'posterior clearance prioritizes seated lookup'
+Check ($weight.Invoke($null,[object[]]@('Standing look up')) -eq $weight.Invoke($null,[object[]]@('Sitting / head movement'))) 'upright and seated lookup receive higher priority'
+Check ($bias.Invoke($null,[object[]]@([single]0.074,[single]0)) -eq 0) 'no extra clearance target at zero lift'
+Check ([Math]::Abs($bias.Invoke($null,[object[]]@([single]0.074,[single]0.1))-.01628) -lt .00001) 'extra clearance target derives from source settings'
+Check ([Math]::Abs($bias.Invoke($null,[object[]]@([single]0.074,[single]0.01))-.002) -lt .00001) 'small live lift bounds extra clearance'
+Check ($bias.Invoke($null,[object[]]@([single]-0.074,[single]0.1)) -eq 0) 'negative clearance cannot reverse bias'
 "Automatic contact math: $n checks passed."
