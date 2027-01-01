@@ -121,9 +121,9 @@ internal static partial class NativeHairSyntheticCalibration
         float angle=degrees.Length();if(angle<1e-5f)return;var ni=Array.FindIndex(rig.Bones,x=>x.Name==name);Check(ni>0,"Source canonical joint missing from hierarchy.");
         var parent=p[rig.Bones[rig.Bones[ni].Parent].Name];var axis=Vector3.Transform(degrees/angle,parent.Rotation);Rotate(p,Subtree(rig,name),p[name].Position,axis,angle);
     }
-    static Dictionary<string,HairPoseSolver.PoseFrame> BuildBodyPose(Rig rig,Dictionary<string,HairPoseSolver.PoseFrame> rest,string label,int i,int count)
+    static Dictionary<string,HairPoseSolver.PoseFrame> BuildBodyPose(Rig rig,Dictionary<string,HairPoseSolver.PoseFrame> rest,string label,int i,int count,bool combined=false)
     {
-        int stages=count/2;var m=i<stages?MotionCentral(label,i,stages):Motion(label,i-stages,stages);var p=new Dictionary<string,HairPoseSolver.PoseFrame>(rest,StringComparer.Ordinal);var initial=Axes(rest);var all=rest.Keys.ToHashSet(StringComparer.Ordinal);
+        int stages=count/2;var m=i<stages?MotionCentral(label,i,stages):Motion(label,i-stages,stages);if(combined&&i>=stages&&label is ("Standing look left" or "Standing look right")){float v=(float)(i-stages)/Math.Max(1,stages-1);float pitch=12+26*MathF.Sin(v*MathF.PI);m=m with{Neck=m.Neck+new Vector3(0,0,-pitch*.55f),Head=m.Head+new Vector3(0,0,-pitch*.45f)};}var p=new Dictionary<string,HairPoseSolver.PoseFrame>(rest,StringComparer.Ordinal);var initial=Axes(rest);var all=rest.Keys.ToHashSet(StringComparer.Ordinal);
         float sign=Vector3.Dot(Vector3.Cross(initial.Lateral,initial.Up),initial.Back)>0?1:-1;
         Rotate(p,all,p["j_sebo_a"].Position,initial.Lateral,-sign*m.RootTilt);Rotate(p,all,p["j_sebo_a"].Position,initial.Up,m.RootSway);
         LocalArticulate(p,rig,"j_sebo_b",m.Lumbar);LocalArticulate(p,rig,"j_sebo_c",m.Chest);
@@ -155,6 +155,12 @@ internal static partial class NativeHairSyntheticCalibration
         }
     }
     internal static byte[] Generate(NativeHairExport.Assets assets,byte[] bodySkeleton,HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings lift,HairPoseSolver.Chain[]? chains=null,HairMeshClearance.Sample[]? parentSamples=null,bool preserveNativeUpright=false)
+        =>GenerateCore(assets,bodySkeleton,settings,lift,chains,parentSamples,preserveNativeUpright,false);
+
+    internal static byte[] GenerateContactSweep(NativeHairExport.Assets assets,byte[] bodySkeleton,HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings lift)
+        =>GenerateCore(assets,bodySkeleton,settings,lift,null,null,false,true);
+
+    static byte[] GenerateCore(NativeHairExport.Assets assets,byte[] bodySkeleton,HairPoseSolver.Settings settings,HairPoseSolver.HairALiftSettings lift,HairPoseSolver.Chain[]? chains,HairMeshClearance.Sample[]? parentSamples,bool preserveNativeUpright,bool combined)
     {
         Check(lift.Auto&&lift.BodyRelative&&lift.Combine&&lift.RedOnly,"One-click native fit currently requires automatic body-relative lift and rigid red-axis turn settings.");
         Check(NativeHairExport.Hash(assets.Skeleton)==assets.SkeletonSha256&&assets.BodySkeletonSha256 is not null&&NativeHairExport.Hash(bodySkeleton)==assets.BodySkeletonSha256,"Current skeleton hashes are not verified.");
@@ -177,7 +183,7 @@ internal static partial class NativeHairSyntheticCalibration
         // controls the subtraction. No runtime pose or character data read.
         (Dictionary<string,HairPoseSolver.PoseFrame> Pose,Vector3 Offset,int PointCount) FrameInput(string label,int i)
         {
-                var b=BuildBodyPose(body,bodyRest,label,i,count);var ax=Axes(b);
+                var b=BuildBodyPose(body,bodyRest,label,i,count,combined);var ax=Axes(b);
                 var pose=new Dictionary<string,HairPoseSolver.PoseFrame>(b,StringComparer.Ordinal);foreach(var (name,frame) in Frames(hair,b["j_kao"]))if(name!="j_kao")pose.Add(name,frame);
                 var upright=HairPoseSolver.UprightChainFactor(ax.Up);Settle(pose,body,bodyChain,upright);Settle(pose,hair,hairChain,upright);var points=HairMeshClearance.SkinWeighted(bound,pose);var offset=HairPoseSolver.HairALiftWeighted(pose,chains,settings,lift,points)??throw new InvalidDataException("Synthetic weighted lift unavailable.");
             return (pose,offset,points.Length);

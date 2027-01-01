@@ -11,7 +11,15 @@ internal sealed partial class HairWindow
     void DrawNativeExporter()
     {
         if(!ImGui.CollapsingHeader("Export native hair as PMP (WIP)"))return;
-        ImGui.TextWrapped("Rebuild native physics from your current original hair, body and live correction settings using a matching local calibration. First release reproduces a calibrated fit, not arbitrary hairstyles.");
+        ImGui.TextWrapped("Fit native physics directly from the current original hair, body rig and live correction settings. No captures or calibration JSON needed. Experimental: currently supports compatible three-bone custom back-hair chains, not every hairstyle.");
+        ImGui.BeginDisabled(busy);
+        if(ImGui.Button("Export automatic PMP...")){
+            dialogs.SaveFileDialog("Save automatic native hair PMP",".pmp","Automatic Native Hair",".pmp",(ok,path)=>{
+                if(ok&&!disposed)ExportCalibratedNativeHair(null,path);
+            });
+        }
+        ImGui.EndDisabled();
+        if(ImGui.TreeNode("Reproduce an existing calibration (optional)")){
         ImGui.TextDisabled(nativeExportProfile is null?"Default local calibration profile":"Custom calibration profile selected");
         ImGui.BeginDisabled(busy);
         if(ImGui.Button("Choose calibration (.json)"))dialogs.OpenFileDialog("Choose local native hair calibration",".json",(ok,path)=>{
@@ -30,7 +38,7 @@ internal sealed partial class HairWindow
                 if(ok&&!disposed)ExportCalibratedNativeHair(profile,path);
             });
         }
-        ImGui.EndDisabled();
+        ImGui.EndDisabled();ImGui.TreePop();}
         ImGui.TextWrapped("Keep the original hair/body mods enabled; disable other exported hair PMP mods before export. Import the generated PMP at higher priority and turn live correction off to test. No mod is installed automatically.");
         if(nativeExportStatus.Length>0)ImGui.TextWrapped(nativeExportStatus);
     }
@@ -48,13 +56,13 @@ internal sealed partial class HairWindow
         return alternative.Length==1?alternative[0]:path;
     }
 
-    void ExportCalibratedNativeHair(string profilePath,string path)
+    void ExportCalibratedNativeHair(string? profilePath,string path)
     {
         if(busy||disposed)return;
-        nativeExportStatus="Checking calibration and rebuilding native physics...";
+        nativeExportStatus=profilePath is null?"Fitting native physics to generated poses...":"Checking calibration and rebuilding native physics...";
         Run(async()=>{
             try{
-                var profile=HairNativeCalibrationProfile.ReadLocal(profilePath);
+                var profile=profilePath is null?null:HairNativeCalibrationProfile.ReadLocal(profilePath);
                 void VerifyMode()
                 {
                     Alive();
@@ -73,8 +81,8 @@ internal sealed partial class HairWindow
                     var activeBodySkeleton=await Read(bundle.bs,bundle.BodySource,16*1024*1024);
                     // Schema 2 pins the active modded rig and the separately fitted vanilla reference.
                     // Read only the same game-resource path directly from the game data.
-                    var stock=profile.Schema==2?await Read(bundle.bs,bundle.bs,16*1024*1024):null;
-                    var bsk=HairNativeCalibrationProfile.SelectBodyReference(profile,activeBodySkeleton,stock);
+                    var stock=profile?.Schema==2?await Read(bundle.bs,bundle.bs,16*1024*1024):null;
+                    var bsk=profile is null?activeBodySkeleton:HairNativeCalibrationProfile.SelectBodyReference(profile,activeBodySkeleton,stock);
                     return new(model,sk,hair,body,bundle.s.Model,bundle.s.Hair,bundle.hs,Hash(sk),Hash(bsk),bsk);
                 }
                 void VerifySnapshot()
@@ -86,10 +94,15 @@ internal sealed partial class HairWindow
                 var assets=await LoadAssets();
                 await framework.RunOnFrameworkThread(VerifySnapshot);
                 // CPU-only fitting stays off the game/framework thread; no temporary mods or transforms.
-                var result=HairNativeCalibrationProfile.Build(profile,assets,bundle.Settings,bundle.Lift,lifetime.Token);
+                NativeHairLiftFitter.AutomaticContactResult? automatic=null;NativeHairExport.Result result;
+                if(profile is null){automatic=NativeHairLiftFitter.FitAutomaticContacts(assets,bundle.Settings,bundle.Lift,lifetime.Token);result=automatic.Result;}
+                else result=HairNativeCalibrationProfile.Build(profile,assets,bundle.Settings,bundle.Lift,lifetime.Token);
                 await framework.RunOnFrameworkThread(VerifySnapshot);
                 // Re-read asset bytes; same on-disk filenames may have been modified while fitting.
-                var latestAssets=await LoadAssets();HairNativeCalibrationProfile.VerifyInputs(profile,latestAssets,bundle.Settings,bundle.Lift);
+                var latestAssets=await LoadAssets();
+                if(profile is not null)HairNativeCalibrationProfile.VerifyInputs(profile,latestAssets,bundle.Settings,bundle.Lift);
+                else if(!assets.Model.AsSpan().SequenceEqual(latestAssets.Model)||!assets.HairPhysics.AsSpan().SequenceEqual(latestAssets.HairPhysics)||!assets.BodyPhysics.AsSpan().SequenceEqual(latestAssets.BodyPhysics)||!assets.Skeleton.AsSpan().SequenceEqual(latestAssets.Skeleton)||!assets.BodySkeleton!.AsSpan().SequenceEqual(latestAssets.BodySkeleton!))
+                    throw new InvalidOperationException("The original hair/body assets changed while fitting. Retry.");
                 var mods=pluginInterface.GetIpcSubscriber<Dictionary<string,string>>("Penumbra.GetModList");
                 var modRoot=pluginInterface.GetIpcSubscriber<string>("Penumbra.GetModDirectory");
                 var inventory=await framework.RunOnFrameworkThread(()=>{VerifySnapshot();return(Root:modRoot.InvokeFunc(),Keys:mods.InvokeFunc().Keys.Order(StringComparer.Ordinal).ToArray());});
@@ -101,7 +114,7 @@ internal sealed partial class HairWindow
                 var latest=HairExportEst.Installed(inventory.Root,inventory.Keys,lifetime.Token);
                 await framework.RunOnFrameworkThread(VerifyInventory);
                 Alive();NativeHairExport.ExportCandidate(assets,result,id,path,q=>latest.Contains(q));
-                if(!disposed)await framework.RunOnFrameworkThread(()=>nativeExportStatus="Export complete: the model, skeleton and physics match the calibrated reference exactly. Import the local PMP and disable live correction before testing.");
+                if(!disposed)await framework.RunOnFrameworkThread(()=>nativeExportStatus=automatic is null?"Export complete: the model, skeleton and physics match the calibrated reference exactly. Import the local PMP and disable live correction before testing.":$"Automatic export complete: {automatic.Report.Planes} planes, {automatic.Report.Spheres} spheres, {100*(1-automatic.Report.HeldAfter/automatic.Report.HeldBefore):F0}% lower held-out synthetic fit loss. Native motion is unverified; import and test with live correction disabled.");
             }catch(Exception e)when(e is not OperationCanceledException){
                 if(!disposed)await framework.RunOnFrameworkThread(()=>nativeExportStatus=e is FileNotFoundException?"Calibration profile or source file not found. Choose the matching local calibration and original hair/body.":e is InvalidDataException or InvalidOperationException or IOException?e.Message:"Native export failed safely; no PMP was written.");
             }

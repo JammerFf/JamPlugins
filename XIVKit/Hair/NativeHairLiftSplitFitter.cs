@@ -53,12 +53,29 @@ internal static partial class NativeHairLiftFitter
     private static Vector3[,] SCarrier(SF[] fs,A[] a,Vector3 g,float len){var x=new Vector3[3,fs.Length];for(int s=0;s<3;s++)for(int i=0;i<fs.Length;i++)x[s,i]=g+len*SD(ST(a,fs[i].Fm,s)-g);return x;}
     private static float SWorstPos(SF[] fs,Vector3[,] x,Func<SF,bool> pred){float result=0;for(int sc=0;sc<3;sc++)result=Math.Max(result,SRms(Enumerable.Range(0,fs.Length).Where(i=>!fs[i].Train&&pred(fs[i])).Select(i=>Vector3.Distance(x[sc,i],fs[i].Goal))));return result;}
     private static float SWorstAngle(SF[] fs,Vector3[,] x,A[] a,Func<SF,bool> pred){float result=0;for(int sc=0;sc<3;sc++)result=Math.Max(result,SRms(Enumerable.Range(0,fs.Length).Where(i=>!fs[i].Train&&pred(fs[i])).Select(i=>SAxis(ST(a,fs[i].Fm,sc)-x[sc,i],fs[i].Axis))));return result;}
-    internal static SplitFitResult FitSplitCarrierPlan(byte[] synthetic,NativeHairExport.Assets assets,byte[] bodySkeleton)
+    // Permit automatic fitting to use the low/high ends of the actual solver's
+    // seated target range when a user's settings shift the absolute clearance.
+    // The target itself stays exactly what their solver generated.
+    private static (float Low,float High,bool LowAnyAngle) SeatBands(F[] frames,Vector3 upRef,bool adaptive)
+    {
+        if(!adaptive)return (.015f,.05f,false);
+        var sitting=frames.Where(x=>x.Label=="Sitting / head movement").ToArray();
+        Check(sitting.Length>=10,"Missing source seated sweep.");
+        var normal=sitting.Where(x=>Vector3.Dot(SD(x.P["j_sebo_c"].P-x.P["j_sebo_a"].P),upRef)>MathF.Cos(18*MathF.PI/180)).ToArray();
+        float low=normal.Any(x=>x.Lift<=.015f)?.015f:(normal.Length>0?normal.Min(x=>x.Lift):sitting.Min(x=>x.Lift))+.004f;
+        var high=sitting.Max(x=>x.Lift);
+        Check(high-sitting.Min(x=>x.Lift)>.008f,"Source seated solver targets have insufficient variation.");
+        float threshold=high>.05f?.05f:sitting.Min(x=>x.Lift)+.70f*(high-sitting.Min(x=>x.Lift));
+        if(threshold<=low)threshold=(low+high)*.5f;
+        return (low,threshold,normal.Length==0);
+    }
+
+    internal static SplitFitResult FitSplitCarrierPlan(byte[] synthetic,NativeHairExport.Assets assets,byte[] bodySkeleton,bool adaptive=false)
     {
         using(var j=JsonDocument.Parse(synthetic)){Check(j.RootElement.TryGetProperty("InputProvenance",out var provenance)&&provenance.GetString()!.StartsWith("synthetic reference-skeleton sweep (not measured",StringComparison.Ordinal)&&!j.RootElement.TryGetProperty("OptionalMeasuredProne",out _),"Split carrier requires generated source-skeleton sweep without measured pose clips.");}
         var cap=NativeHairExport.ReadCapture(synthetic,assets);var r=ReadBodyReference(bodySkeleton,assets.BodyPhysics);var all=Frames(cap,r,false);var refs=ReferenceHeadLocal(bodySkeleton);var neutralUp=SD(refs["j_sebo_c"].P-refs["j_sebo_a"].P);var basePlan=FitSyntheticTemplateV2(synthetic,assets,bodySkeleton).Plan;
         Check(basePlan.Alignment is not null&&basePlan.Alignment.Nodes.SequenceEqual(new[]{1,2}),"Split carrier requires verified original Hair A roll capsule.");var g=new Vector3(basePlan.GuideP[0],basePlan.GuideP[1],basePlan.GuideP[2]);float len=Vector3.Distance(g,r.HairAP);Check(len is >.04f and <.45f,"Unsupported source carrier reach.");
-        var counts=all.GroupBy(x=>x.Label).ToDictionary(x=>x.Key,x=>x.Count());var frames=new List<SF>();foreach(var f in all){var h=f.P["j_kami_a"];bool neutral=f.Label is "Standing neutral" or "Idle swaying",prone=f.Label=="Prone / head movement",seated=f.Label=="Sitting / head movement";var up=SD(f.P["j_sebo_c"].P-f.P["j_sebo_a"].P);bool seatZero=seated&&f.Lift<=.015f&&Vector3.Dot(up,neutralUp)>MathF.Cos(18*MathF.PI/180),seatActive=seated&&f.Lift>.05f;var target=neutral?h.P:f.Target;if(prone&&f.Lift>.05f)target+=Math.Min(.015f,Math.Min(f.Lift*.075f,r.HairBLocalP.Length()*.18f))*SD(target-h.P);float weight=f.Label switch{"Standing neutral"=>6,"Idle swaying"=>4,"Prone / head movement"=>5,"Sitting / head movement"=>3,"Standing look left" or "Standing look right"=>.8f,"Standing look up"=>1.2f,"Standing look down"=>1.8f,_=>1};weight/=counts[f.Label];if(seatZero)weight*=4;if(seatActive)weight*=5;frames.Add(new(f,target,SD(Vector3.Transform(r.HairBLocalP,h.Q)),h.P,MathF.Sqrt(weight),f.Index%2==0,neutral,seatZero,seatActive,prone));}
+        var bands=SeatBands(all,neutralUp,adaptive);var counts=all.GroupBy(x=>x.Label).ToDictionary(x=>x.Key,x=>x.Count());var frames=new List<SF>();foreach(var f in all){var h=f.P["j_kami_a"];bool neutral=f.Label is "Standing neutral" or "Idle swaying",prone=f.Label=="Prone / head movement",seated=f.Label=="Sitting / head movement";var up=SD(f.P["j_sebo_c"].P-f.P["j_sebo_a"].P);bool seatZero=seated&&f.Lift<=bands.Low&&(bands.LowAnyAngle||Vector3.Dot(up,neutralUp)>MathF.Cos(18*MathF.PI/180)),seatActive=seated&&f.Lift>bands.High;var target=neutral?h.P:f.Target;if(prone&&f.Lift>.05f)target+=Math.Min(.015f,Math.Min(f.Lift*.075f,r.HairBLocalP.Length()*.18f))*SD(target-h.P);float weight=f.Label switch{"Standing neutral"=>6,"Idle swaying"=>4,"Prone / head movement"=>5,"Sitting / head movement"=>3,"Standing look left" or "Standing look right"=>.8f,"Standing look up"=>1.2f,"Standing look down"=>1.8f,_=>1};weight/=counts[f.Label];if(seatZero)weight*=4;if(seatActive)weight*=5;frames.Add(new(f,target,SD(Vector3.Transform(r.HairBLocalP,h.Q)),h.P,MathF.Sqrt(weight),f.Index%2==0,neutral,seatZero,seatActive,prone));}
         var fs=frames.ToArray();Check(fs.Any(x=>x.SeatZero)&&fs.Any(x=>x.SeatActive)&&fs.Any(x=>x.Prone),"Generated source must include both resting and lifted sitting/prone.");string[] canonical=["j_kao","j_kami_a","j_kubi","j_sebo_a","j_sebo_b","j_sebo_c","j_sako_l","j_sako_r"];var names=canonical.Where(n=>fs.All(f=>f.Fm.P.ContainsKey(n))).ToArray();Check(names.Length>=5,"Insufficient compatible source anchor bones.");
         var origin=new Vector3[3,fs.Length];var aim=new Vector3[3,fs.Length];var goals=new Vector3[3,fs.Length];for(int s=0;s<3;s++)for(int i=0;i<fs.Length;i++){origin[s,i]=g;aim[s,i]=g+len*SD(fs[i].Goal-g);goals[s,i]=fs[i].Goal;}
         var seeds=SLinear(fs,origin,aim,len,names,16,.07f);Check(seeds.Length>0,"No bounded source carrier ray seed.");A[]? carrier=null;Vector3[,]? xbest=null;float score=float.PositiveInfinity;

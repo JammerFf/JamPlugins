@@ -520,7 +520,7 @@ internal sealed partial class HairWindow : IDisposable
                 }
                 // Static physics experiments are not exposed in the live correction UI.
                 if(ImGui.CollapsingHeader("Pose capture diagnostics (testing)")){
-                    ImGui.TextWrapped("Record native and live solver calibration samples for future fitting. Keep the hair/body and settings unchanged. Use Export native hair as PMP above for the matching calibrated export.");
+                    ImGui.TextWrapped("Record native and live solver calibration samples for future fitting. Keep the hair/body and settings unchanged. Use Export native hair as PMP above for automatic fitting without captures.");
                     ImGui.BeginDisabled(live.CalibrationActive);
                     ImGui.Combo("Pose to capture",ref calibrationLabel,HairCalibrationCapture.Labels,HairCalibrationCapture.Labels.Length);
                     ImGui.BeginDisabled(!live.Running||scanned is null||live.CalibrationClips>=HairCalibrationCapture.MaxClips);

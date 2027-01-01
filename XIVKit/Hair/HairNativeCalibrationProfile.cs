@@ -88,31 +88,40 @@ internal static class HairNativeCalibrationProfile
         cancel.ThrowIfCancellationRequested();
         var result=NativeHairExport.BuildSameChainVirtualCandidate(a,synthetic,fit.Plan,lift,fit.VirtualLeverMultiplier,true,fit.ZeroTipAnimation);
         Check(NativeHairExport.Hash(result.Model)==p.ExpectedModelHash&&NativeHairExport.Hash(result.Skeleton)==p.ExpectedSkeletonHash&&NativeHairExport.Hash(result.Physics)==p.BasePhysicsHash,"Source-only fit did not reproduce the calibrated base. No PMP written.");
+        return ApplyContacts(result,p.Anchors,p.Planes,p.Spheres,p.ExpectedPhysicsHash,cancel);
+    }
+
+    internal static NativeHairExport.Result ApplyContacts(NativeHairExport.Result result,Anchor[] anchors,Plane[] planes,Sphere[] spheres,string? expectedPhysicsHash,CancellationToken cancel)
+    {
+        cancel.ThrowIfCancellationRequested();
+        Check(anchors.Length<=3&&planes.Length<=6&&spheres.Length<=8&&planes.Length+spheres.Length<=14,"Unsupported automatic contact count.");
+        Check(planes.All(p=>p.Node is 1 or 2&&PhybName.IsValid(p.Name)&&Torso(p.Bone)&&float.IsFinite(p.Height)&&Math.Abs(p.Height)<.5f&&Math.Abs(Vec(p.Normal,1.01f).Length()-1)<.001f)
+            &&spheres.All(p=>p.Node is 1 or 2&&PhybName.IsValid(p.Name)&&Torso(p.Bone)&&float.IsFinite(p.Radius)&&p.Radius is >.01f and <.25f&&Vec(p.Center,.7f).Length()<.7f),"Invalid automatic contact geometry.");
         var file=PhybFile.Parse(result.Physics);
         Check(file.ToBytes().SequenceEqual(result.Physics)&&file.DataType==2,"Unsupported base physics roundtrip.");
         var sim=file.Simulators.SingleOrDefault(s=>s.Chains.Any(c=>c.Nodes.Count==3&&c.Nodes[1].Bone.Text=="j_hair_a"&&c.Nodes[2].Bone.IsEmpty))??throw new InvalidDataException("Calibrated single chain missing.");
         var chain=sim.Chains.Single(c=>c.Nodes.Count==3&&c.Nodes[1].Bone.Text=="j_hair_a"&&c.Nodes[2].Bone.IsEmpty);int index=sim.Chains.IndexOf(chain);
         Check(sim.Collisions.Count==0&&chain.Collisions.Count==0&&sim.Chains.All(c=>c.Nodes.All(n=>n.CollisionFlags==0&&n.ContinuousCollisionFlags==0))&&sim.Connectors.All(n=>n.CollisionFlags==0&&n.ContinuousCollisionFlags==0),"Unexpected native collision layout.");
         var before=new Dictionary<string,Vector3>(StringComparer.Ordinal);
-        foreach(var x in p.Anchors){var anchor=sim.Attracts.SingleOrDefault(a0=>a0.Chain==index&&a0.Node==1&&a0.Bone.Text==x.Bone)??throw new InvalidDataException("Calibrated anchor missing.");var v=Vec(x.Offset,.66f);Check(Vector3.Distance(anchor.Offset,v)<.075f,"Anchor adjustment exceeds verified limits.");before.Add(x.Bone,anchor.Offset);anchor.Offset=v;}
+        foreach(var x in anchors){var anchor=sim.Attracts.SingleOrDefault(a0=>a0.Chain==index&&a0.Node==1&&a0.Bone.Text==x.Bone)??throw new InvalidDataException("Calibrated anchor missing.");var v=Vec(x.Offset,.66f);Check(Vector3.Distance(anchor.Offset,v)<.075f,"Anchor adjustment exceeds verified limits.");before.Add(x.Bone,anchor.Offset);anchor.Offset=v;}
         int planeCount=file.Collision.NormalPlanes.Count,sphereCount=file.Collision.Spheres.Count;
         void Add(string name,int node){var n=PhybName.From(name);Check(!sim.Collisions.Any(c=>c.Name==n),"Duplicate contact reference.");var flag=sim.Collisions.Count;sim.Collisions.Add(new(){Name=n,Type=PhybCollisionType.Outside});chain.Nodes[node].CollisionFlags|=1u<<flag;}
-        foreach(var x in p.Planes){
+        foreach(var x in planes){
             var n=PhybName.From(x.Name);Check(!file.Collision.Names.Contains(n),"Contact name already exists.");
             var axis=Vector3.Normalize(Vec(x.Normal,1.01f));file.Collision.NormalPlanes.Add(new(){Name=n,Bone=PhybName.From(x.Bone),Normal=.1f*axis,Offset=(x.Height-chain.Nodes[x.Node].Radius)*axis,Thickness=0});Add(x.Name,x.Node);
         }
-        foreach(var x in p.Spheres){
+        foreach(var x in spheres){
             var n=PhybName.From(x.Name);Check(!file.Collision.Names.Contains(n)&&x.Radius>chain.Nodes[x.Node].Radius,"Invalid sphere clearance.");
             file.Collision.Spheres.Add(new(){Name=n,Bone=PhybName.From(x.Bone),Offset=Vec(x.Center,.7f),Thickness=x.Radius-chain.Nodes[x.Node].Radius});Add(x.Name,x.Node);
         }
         file.DataType=3;var final=file.ToBytes();
-        Check(NativeHairExport.Hash(final)==p.ExpectedPhysicsHash,"Contact fit does not reproduce the approved physics. No PMP written.");
+        Check(expectedPhysicsHash is null||NativeHairExport.Hash(final)==expectedPhysicsHash,"Contact fit does not reproduce the approved physics. No PMP written.");
         var proof=PhybFile.Parse(final);Check(proof.ToBytes().SequenceEqual(final),"Final physics roundtrip failed.");
         int si=file.Simulators.IndexOf(sim);var rs=proof.Simulators[si];var rc=rs.Chains[index];foreach(var (bone,offset) in before)rs.Attracts.Single(x=>x.Chain==index&&x.Node==1&&x.Bone.Text==bone).Offset=offset;
         rs.Collisions.Clear();foreach(var n in rc.Nodes)n.CollisionFlags=0;
-        proof.Collision.NormalPlanes.RemoveRange(planeCount,p.Planes.Length);proof.Collision.Spheres.RemoveRange(sphereCount,p.Spheres.Length);proof.DataType=2;
+        proof.Collision.NormalPlanes.RemoveRange(planeCount,planes.Length);proof.Collision.Spheres.RemoveRange(sphereCount,spheres.Length);proof.DataType=2;
         Check(proof.ToBytes().SequenceEqual(result.Physics),"Calibration reversal altered unrelated physics.");
         cancel.ThrowIfCancellationRequested();
-        return result with{Physics=final,Warning="Local calibrated native hair export. Model, skeleton and physics reproduce the reference asset hashes; settings and source assets matched exactly. Re-test native motion after importing. Disable live correction and other exported hair PMP mods."};
+        return result with{Physics=final,Warning=expectedPhysicsHash is null?"Experimental source-only contact fit. Synthetic surrogate, not a native physics guarantee. Test after importing with live correction disabled.":"Local calibrated native hair export. Model, skeleton and physics reproduce the reference asset hashes; settings and source assets matched exactly. Re-test native motion after importing. Disable live correction and other exported hair PMP mods."};
     }
 }
