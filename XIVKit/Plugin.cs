@@ -101,9 +101,10 @@ public sealed class Plugin : IDalamudPlugin
             throw new InvalidOperationException("The /xivkit command is already registered.");
         }
 
+        configuration.BedRoutes ??= new();
         privateRoom = new PrivateRoomShortcut(pluginInterface, framework, client, player, conditions, gui, objects, targets, commands, log,
-            housing.CurrentProperty, () => configuration.HousingEnabled, Print);
-        roomCommandRegistered = commands.AddHandler("/jm", new CommandInfo(OnRoomCommand) { HelpMessage = "Travel to your FC private chambers: /jm room. Cancel: /jm room stop.", ShowInHelp = true });
+            housing.CurrentProperty, () => configuration.HousingEnabled, configuration.BedRoutes, SaveSettings, Print);
+        roomCommandRegistered = commands.AddHandler("/jm", new CommandInfo(OnRoomCommand) { HelpMessage = "Travel to your FC private chambers: /jm room. Go to bed: /jm bed. Cancel: /jm room stop.", ShowInHelp = true });
         if (!roomCommandRegistered) log.Warning("/jm already registered; use /xivkit room instead.");
         configuration.Friends ??= new FriendListSettings();
         friends = new FriendListWindow(configuration.Friends, pluginInterface, framework, client, player, objects, conditions, data, log, SaveSettings, Print);
@@ -124,7 +125,7 @@ public sealed class Plugin : IDalamudPlugin
     private void OnRoomCommand(string _, string input)
     {
         var route = RoomRoute.Parse(input);
-        if (route == RoomCommand.Unknown) { Print("Use /jm room or /jm room stop."); return; }
+        if (route == RoomCommand.Unknown) { Print("Use /jm room, /jm bed, or /jm room stop."); return; }
         privateRoom.Queue(route);
     }
 
@@ -159,6 +160,7 @@ public sealed class Plugin : IDalamudPlugin
             case Route.HousingPanel: TogglePanel(); break;
             case Route.PrivateRoom: privateRoom.Queue(RoomCommand.Enter); break;
             case Route.PrivateRoomStop: privateRoom.Queue(RoomCommand.Stop); break;
+            case Route.PrivateBed: privateRoom.Queue(RoomCommand.Bed); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
             case Route.Help: Print(CommandReference.UnknownCommand); break;
@@ -516,6 +518,7 @@ public sealed class Plugin : IDalamudPlugin
         if (ImGui.Button("Stop room travel")) privateRoom.Queue(RoomCommand.Stop);
         ImGui.EndDisabled();
         DrawFeatureDescription("/jm room (experimental; requires Lifestream for estate travel and MappingTheRealm or a saved path for the door).");
+        if (housingEnabled && ImGui.CollapsingHeader("Private room bed route")) privateRoom.DrawBedRoute();
         var auto = configuration.AutoBid;
         if (ImGui.Checkbox("Auto-confirm FC lottery deposits (spends gil)", ref auto))
         {
@@ -790,6 +793,7 @@ public sealed class KitConfiguration : IPluginConfiguration
     public int Version { get; set; }
     public bool AutoBid { get; set; }
     public bool HousingEnabled { get; set; } = true;
+    public Dictionary<ulong, SavedBedRoute> BedRoutes { get; set; } = new();
     public FriendListSettings Friends { get; set; } = new();
     public ZoneQuantitySettings ZoneQuantity { get; set; } = new();
     public bool PoseToolEnabled { get; set; } = false;

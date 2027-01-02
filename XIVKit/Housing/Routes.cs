@@ -1,6 +1,6 @@
 namespace JTweaks.Housing;
 
-internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel, ZoneQuantityPanel, OverlayPanel, SeamPanel, HairPanel, PrivateRoom, PrivateRoomStop }
+internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel, ZoneQuantityPanel, OverlayPanel, SeamPanel, HairPanel, PrivateRoom, PrivateRoomStop, PrivateBed }
 internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
@@ -33,6 +33,7 @@ internal static class Routes
         var room = RoomRoute.Parse(input);
         if (room == RoomCommand.Enter) return new(Route.PrivateRoom);
         if (room == RoomCommand.Stop) return new(Route.PrivateRoomStop);
+        if (room == RoomCommand.Bed) return new(Route.PrivateBed);
         if (words[0].Equals("hair", StringComparison.OrdinalIgnoreCase))
             return words.Length == 1 ? new(Route.HairPanel) : new(Route.Help);
         if (words[0].Equals("seam", StringComparison.OrdinalIgnoreCase))

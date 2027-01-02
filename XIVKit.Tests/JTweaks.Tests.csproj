@@ -12,6 +12,7 @@
     <Compile Include="../XIVKit/Housing/GuestRemoteProfiles.cs" Link="GuestRemoteProfiles.cs" />
     <Compile Include="../XIVKit/Housing/Routes.cs" Link="Routes.cs" />
     <Compile Include="../XIVKit/Housing/RoomRoute.cs" Link="RoomRoute.cs" />
+    <Compile Include="../XIVKit/Housing/BedRoute.cs" Link="BedRoute.cs" />
     <Compile Include="../XIVKit/Friends/FriendRefreshClock.cs" Link="FriendRefreshClock.cs" />
     <Compile Include="../XIVKit/Friends/FriendListSettings.cs" Link="FriendListSettings.cs" />
     <Compile Include="../XIVKit/Display/ZoneQuantitySettings.cs" Link="ZoneQuantitySettings.cs" />

@@ -1,4 +1,6 @@
 using System.Numerics;
+using Dalamud.Bindings.ImGui;
+using FFXIVClientStructs.FFXIV.Client.System.String;
 using Dalamud.Game.ClientState.Conditions;
 using Dalamud.Game.ClientState.Objects.Types;
 using Dalamud.Memory;
@@ -15,7 +17,7 @@ namespace JTweaks.Housing;
 // A deliberately bounded, explicitly invoked convenience shortcut. No passive movement or input hooks.
 internal sealed unsafe class PrivateRoomShortcut : IDisposable
 {
-    private enum Phase { Travel, FindDoor, SavedPath, Move, Interact, Choose, Arrive }
+    private enum Phase { Travel, FindDoor, SavedPath, Move, Interact, Choose, Arrive, BedStart, BedMove }
     private readonly IDalamudPluginInterface plugin;
     private readonly IFramework framework;
     private readonly IClientState client;
@@ -29,6 +31,9 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
     private readonly Func<Property?> currentProperty;
     private readonly Func<bool> enabled;
     private readonly Action<string> say;
+    private readonly Dictionary<ulong, SavedBedRoute> bedRoutes;
+    private readonly Func<bool> saveSettings;
+    private SavedBedRoute? activeBed;
     private readonly CancellationTokenSource cancellation = new();
     private Phase? phase;
     private long deadline, next, travelIdleSince;
@@ -40,18 +45,19 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
 
     internal PrivateRoomShortcut(IDalamudPluginInterface plugin, IFramework framework, IClientState client,
         IPlayerState player, ICondition conditions, IGameGui gui, IObjectTable objects, ITargetManager targets,
-        ICommandManager commands, IPluginLog log, Func<Property?> currentProperty, Func<bool> enabled, Action<string> say)
+        ICommandManager commands, IPluginLog log, Func<Property?> currentProperty, Func<bool> enabled, Dictionary<ulong, SavedBedRoute> bedRoutes, Func<bool> saveSettings, Action<string> say)
     {
         this.plugin = plugin; this.framework = framework; this.client = client; this.player = player;
         this.conditions = conditions; this.gui = gui; this.objects = objects; this.targets = targets;
         this.commands = commands; this.log = log; this.currentProperty = currentProperty; this.enabled = enabled; this.say = say;
+        this.bedRoutes = bedRoutes; this.saveSettings = saveSettings;
         framework.Update += Update;
     }
 
     internal void Queue(RoomCommand command) => _ = framework.RunOnTick(() => Guard(() =>
     {
         if (command == RoomCommand.Stop) { if (phase != null) Finish("Room travel stopped."); return; }
-        if (command == RoomCommand.Enter) Begin();
+        if (command is RoomCommand.Enter or RoomCommand.Bed) Begin(command == RoomCommand.Bed);
     }), cancellationToken: cancellation.Token);
 
     private bool Ready => client.IsLoggedIn && player.IsLoaded && objects.LocalPlayer != null &&
@@ -68,19 +74,36 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
     }
     private bool HasDialog => Visible("SelectString") || Visible("SelectYesno") || Visible("Talk") || Visible("HousingMenu") || Visible("HousingConfig");
 
-    private void Begin()
+    private void Begin(bool goToBed)
     {
         if (phase != null) { say("Room travel is already running. Use /jm room stop to cancel."); return; }
         if (!enabled()) { say("Enable Housing in /xivkit first."); return; }
         if (!Ready || Forbidden || HasDialog || player.ContentId == 0) { say("Close menus and leave combat or duties before using room travel."); return; }
         if (player.CurrentWorld.RowId != player.HomeWorld.RowId) { say("Return to your home world before running /jm room."); return; }
-        if (HousingManager.GetOwnedHouseId(EstateType.PersonalChambers).Id == 0) { say("No owned FC private chamber was found."); return; }
+        var ownedRoomId = HousingManager.GetOwnedHouseId(EstateType.PersonalChambers).Id;
+        if (ownedRoomId == 0) { say("No owned FC private chamber was found."); return; }
+        activeBed = null;
+        if (goToBed)
+        {
+            if (!Loaded("Lifestream")) { say("Lifestream is required to follow your saved bed route."); return; }
+            if (!bedRoutes.TryGetValue(player.ContentId, out var saved) || saved == null || !saved.CanRun(ownedRoomId))
+            { say("Record your bed route first in /xivkit > Features > Private room bed route."); return; }
+            // Freeze the route for this trip; editing configuration cannot change an active path.
+            activeBed = new() { OwnedRoomId = saved.OwnedRoomId, IndoorRoomId = saved.IndoorRoomId,
+                Territory = saved.Territory, Points = saved.Points.ToList() };
+        }
         var property = currentProperty();
-        if (property == Property.Chamber) { say("You're already in your private chambers."); return; }
-        if (Loaded("Lifestream") && Busy) { say("Lifestream is busy; wait for its current route to finish."); return; }
+        if (Loaded("Lifestream") && Busy) { activeBed = null; say("Lifestream is busy; wait for its current route to finish."); return; }
         owner = player.ContentId;
+        if (property == Property.Chamber || (activeBed != null && InSavedRoom(activeBed)))
+        {
+            if (activeBed == null) { say("You're already in your private chambers."); return; }
+            if (!InSavedRoom(activeBed)) { Finish("This is not the room where your bed route was recorded."); return; }
+            Advance(Phase.BedStart, 15000, 400);
+            return;
+        }
         if (RoomRoute.HallAvailable(property, FindDoor() != null)) { hallTerritory = client.TerritoryType; Advance(Phase.FindDoor, 15000); say("Moving to your private chambers. /jm room stop cancels."); return; }
-        if (!Loaded("Lifestream")) { say("Lifestream is required to travel to the FC house."); return; }
+        if (!Loaded("Lifestream")) { activeBed = null; say("Lifestream is required to travel to the FC house."); return; }
         // Lifestream publishes this IPC. Values verified against 2.6.1.10: FC=2, Enter_house=2.
         // We explicitly ask for the hall (not workshop) without changing Lifestream's settings.
         plugin.GetIpcSubscriber<int, int?, object>("Lifestream.EnqueuePropertyShortcut").InvokeAction(2, 2);
@@ -106,7 +129,7 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
     {
         if (phase is not { } stage) return;
         var now = Environment.TickCount64;
-        if (now >= deadline) { Finish("Room travel timed out. Use the normal entrance if needed."); return; }
+        if (now >= deadline) { Finish(stage == Phase.Arrive && activeBed != null ? "Could not confirm the room where your bed route was recorded. Record it again if you moved rooms." : "Room or bed travel timed out. Try the normal entrance or check the route."); return; }
         if (!enabled() || !client.IsLoggedIn || conditions[ConditionFlag.LoggingOut] || Forbidden || (player.IsLoaded && player.ContentId != owner))
         { Finish("Room travel cancelled."); return; }
         if (now < next) return;
@@ -114,10 +137,11 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         if (!Ready)
         {
             if (stage == Phase.Travel) travelIdleSince = 0;
-            if (stage is Phase.Move or Phase.SavedPath or Phase.Interact or Phase.FindDoor)
+            if (stage is Phase.Move or Phase.SavedPath or Phase.Interact or Phase.FindDoor or Phase.BedStart or Phase.BedMove)
                 Finish("Area changed during the approach; room travel stopped.");
             return;
         }
+        if (stage is Phase.BedStart or Phase.BedMove) { TickBed(stage); return; }
         var property = currentProperty();
         if (stage == Phase.Travel)
         {
@@ -137,7 +161,12 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         }
         if (stage == Phase.Arrive)
         {
-            if (property == Property.Chamber) Finish("Arrived in your private chambers.");
+            if (activeBed != null && InSavedRoom(activeBed)) Advance(Phase.BedStart, 15000, 500);
+            else if (property == Property.Chamber)
+            {
+                if (activeBed == null) Finish("Arrived in your private chambers.");
+                // Wait for the recorded indoor identity to populate after zoning.
+            }
             else if (client.TerritoryType != hallTerritory && property != null) Finish("Unexpected destination; stopped.");
             return;
         }
@@ -200,6 +229,130 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         Advance(Phase.Arrive, 30000, 400);
     }
 
+
+    // The local room ID is recorded in the interior (rather than relying solely on
+    // CurrentProperty, which may be unknown even in a valid housing interior).
+    private bool ReadRoom(out ulong owned, out ulong indoor, out uint territory)
+    {
+        owned = indoor = 0;
+        territory = 0;
+        if (!Ready || Forbidden || player.ContentId == 0 || player.CurrentWorld.RowId != player.HomeWorld.RowId) return false;
+        var housing = HousingManager.Instance();
+        if (housing == null || !housing->IsInside() || housing->IsInWorkshop()) return false;
+        var own = HousingManager.GetOwnedHouseId(EstateType.PersonalChambers);
+        var current = housing->GetCurrentIndoorHouseId();
+        if (own.Id == 0 || current.Id == 0) return false;
+        if (currentProperty() != Property.Chamber && (current.RoomNumber <= 0 || current.RoomNumber != own.RoomNumber)) return false;
+        owned = own.Id;
+        indoor = current.Id;
+        territory = client.TerritoryType;
+        return territory != 0;
+    }
+
+    private bool InSavedRoom(SavedBedRoute route)
+    {
+        if (!Ready || player.CurrentWorld.RowId != player.HomeWorld.RowId) return false;
+        var housing = HousingManager.Instance();
+        return housing != null && housing->IsInside() && !housing->IsInWorkshop() &&
+            route.MatchesRoom(HousingManager.GetOwnedHouseId(EstateType.PersonalChambers).Id,
+                housing->GetCurrentIndoorHouseId().Id, client.TerritoryType);
+    }
+
+    // Only the user records positions. These are stored in the user's local config,
+    // keyed to the logged-in character, and never printed into game chat or logs.
+    internal void DrawBedRoute()
+    {
+        ImGui.TextWrapped("Record a walkable path from your room entrance to the spot where /doze works. Add points at turns and put the bed spot last.");
+        if (ImGui.Button("Go to bed")) Queue(RoomCommand.Bed);
+        ImGui.SameLine();
+        if (ImGui.Button("Stop##Bed")) Queue(RoomCommand.Stop);
+        if (!player.IsLoaded || player.ContentId == 0) { ImGui.TextDisabled("Log in to record your route."); return; }
+        bedRoutes.TryGetValue(player.ContentId, out var route);
+        var canRecord = ReadRoom(out var owned, out var indoor, out var territory);
+        var currentRoute = canRecord && route != null && route.MatchesRoom(owned, indoor, territory);
+        var point = objects.LocalPlayer is { } local ? BedWaypoint.From(local.Position) : default;
+        if (!canRecord) ImGui.TextDisabled("Enter your own private chambers to record or edit waypoints.");
+        else if (route != null && !currentRoute) ImGui.TextWrapped("The existing route was recorded in a different room. Start a new route here to replace it.");
+        ImGui.BeginDisabled(!canRecord || phase != null || !point.IsValid);
+        if (route == null || !currentRoute)
+        {
+            if (ImGui.Button("Start new route at my position"))
+            {
+                route = new() { OwnedRoomId = owned, IndoorRoomId = indoor, Territory = territory, Points = [point] };
+                bedRoutes[player.ContentId] = route;
+                saveSettings();
+            }
+            ImGui.EndDisabled();
+            return;
+        }
+        route.Points ??= new();
+        var points = route.Points;
+        ImGui.BeginDisabled(points.Count >= SavedBedRoute.MaxPoints);
+        if (ImGui.Button("+ Add to end")) { points.Add(point); saveSettings(); }
+        ImGui.SameLine();
+        if (ImGui.Button("+ Add to beginning")) { points.Insert(0, point); saveSettings(); }
+        ImGui.EndDisabled();
+        for (int i = 0; i < points.Count; i++)
+        {
+            ImGui.PushID(i);
+            var position = points[i];
+            ImGui.TextUnformatted($"{i + 1}. <{position.X:F2}, {position.Y:F2}, {position.Z:F2}>{(i == points.Count - 1 ? " (bed)" : "")}");
+            ImGui.SameLine();
+            if (ImGui.SmallButton("To my position")) { points[i] = point; saveSettings(); }
+            ImGui.SameLine();
+            ImGui.BeginDisabled(i == 0);
+            if (ImGui.SmallButton("Up")) { (points[i - 1], points[i]) = (points[i], points[i - 1]); saveSettings(); }
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            ImGui.BeginDisabled(i == points.Count - 1);
+            if (ImGui.SmallButton("Down")) { (points[i + 1], points[i]) = (points[i], points[i + 1]); saveSettings(); }
+            ImGui.EndDisabled();
+            ImGui.SameLine();
+            var remove = ImGui.SmallButton("Delete");
+            ImGui.PopID();
+            if (remove) { points.RemoveAt(i); saveSettings(); break; }
+        }
+        ImGui.EndDisabled();
+        ImGui.TextWrapped("Test from your room entrance with Go to bed or /jm bed. /jm bed stop cancels.");
+    }
+
+    private void TickBed(Phase stage)
+    {
+        var route = activeBed;
+        if (route == null || !InSavedRoom(route) || HasDialog)
+        { Finish("Bed route stopped because the saved room or game state changed."); return; }
+        if (!Loaded("Lifestream")) { Finish("Lifestream is no longer available."); return; }
+        var final = route.Points[^1].Position;
+        if (stage == Phase.BedStart)
+        {
+            if (Busy) return;
+            if (BedWaypoint.Near(objects.LocalPlayer!.Position, final)) { Doze(); return; }
+            var path = route.Points.Select(point => point.Position).ToList();
+            // The same recorded-waypoint follower used by Lifestream's house registration.
+            plugin.GetIpcSubscriber<List<Vector3>, object>("Lifestream.Move").InvokeAction(path);
+            ownsTravel = true;
+            Advance(Phase.BedMove, 60000, 750);
+            say("Following your saved bed route.");
+            return;
+        }
+        if (Busy) return;
+        ownsTravel = false;
+        if (!BedWaypoint.Near(objects.LocalPlayer!.Position, final))
+        { Finish("Bed route ended before reaching the final waypoint. Check the recorded path."); return; }
+        Doze();
+    }
+
+    private void Doze()
+    {
+        var ui = UIModule.Instance();
+        if (ui == null) { Finish("Reached your bed waypoint, but the game chat command is unavailable."); return; }
+        var text = Utf8String.FromString("/doze");
+        if (text == null) { Finish("Reached your bed waypoint, but could not prepare /doze."); return; }
+        try { ui->ProcessChatBoxEntry(text); }
+        finally { text->Dtor(true); }
+        Finish("Reached your bed waypoint and sent /doze.");
+    }
+
     private void StopMovement()
     {
         if (!ownsMovement) return;
@@ -209,6 +362,7 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
     private void Finish(string message)
     {
         phase = null;
+        activeBed = null;
         try { StopMovement(); }
         catch (Exception ex) { log.Warning("Room travel movement stop failed ({Type}).", ex.GetType().Name); }
         if (ownsTravel)
