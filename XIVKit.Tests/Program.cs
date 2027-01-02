@@ -9,6 +9,10 @@ void Check<T>(T actual, T expected)
         throw new Exception($"Check {checks}: expected {expected}, got {actual}");
 }
 
+Check(RoomRoute.HallAvailable(Property.Fc, false), true);
+Check(RoomRoute.HallAvailable(null, true), true);
+Check(RoomRoute.HallAvailable(null, false), false);
+Check(RoomRoute.HallAvailable(Property.Private, false), false);
 Check(RoomRoute.Parse(" room "), RoomCommand.Enter);
 Check(RoomRoute.Parse("ROOM   STOP"), RoomCommand.Stop);
 Check(RoomRoute.Parse("room workshop"), RoomCommand.Unknown);

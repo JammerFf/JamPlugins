@@ -11,6 +11,10 @@ internal static class RoomRoute
         _ => RoomCommand.Unknown,
     };
 
+    // The door is independent evidence when owned-house matching fails or is still loading.
+    internal static bool HallAvailable(Property? property, bool chamberDoorAvailable) =>
+        property == Property.Fc || chamberDoorAvailable;
+
     // Only the normal additional-chambers menu is accepted. Never select a numeric slot blindly.
     internal static int FindOwnRoom(IReadOnlyList<string> labels)
     {

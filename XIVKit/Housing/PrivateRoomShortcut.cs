@@ -31,7 +31,7 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
     private readonly Action<string> say;
     private readonly CancellationTokenSource cancellation = new();
     private Phase? phase;
-    private long deadline, next;
+    private long deadline, next, travelIdleSince;
     private uint hallTerritory;
     private ulong owner;
     private bool ownsTravel, ownsMovement;
@@ -79,12 +79,13 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         if (property == Property.Chamber) { say("You're already in your private chambers."); return; }
         if (Loaded("Lifestream") && Busy) { say("Lifestream is busy; wait for its current route to finish."); return; }
         owner = player.ContentId;
-        if (property == Property.Fc) { hallTerritory = client.TerritoryType; Advance(Phase.FindDoor, 15000); say("Moving to your private chambers. /jm room stop cancels."); return; }
+        if (RoomRoute.HallAvailable(property, FindDoor() != null)) { hallTerritory = client.TerritoryType; Advance(Phase.FindDoor, 15000); say("Moving to your private chambers. /jm room stop cancels."); return; }
         if (!Loaded("Lifestream")) { say("Lifestream is required to travel to the FC house."); return; }
         // Lifestream publishes this IPC. Values verified against 2.6.1.10: FC=2, Enter_house=2.
         // We explicitly ask for the hall (not workshop) without changing Lifestream's settings.
         plugin.GetIpcSubscriber<int, int?, object>("Lifestream.EnqueuePropertyShortcut").InvokeAction(2, 2);
         ownsTravel = true;
+        travelIdleSince = 0;
         Advance(Phase.Travel, 180000, 1500);
         say("Traveling to your FC house, then your room. /jm room stop cancels.");
     }
@@ -112,6 +113,7 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         next = now + 250;
         if (!Ready)
         {
+            if (stage == Phase.Travel) travelIdleSince = 0;
             if (stage is Phase.Move or Phase.SavedPath or Phase.Interact or Phase.FindDoor)
                 Finish("Area changed during the approach; room travel stopped.");
             return;
@@ -119,9 +121,16 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
         var property = currentProperty();
         if (stage == Phase.Travel)
         {
-            if (Busy) return;
+            if (Busy) { travelIdleSince = 0; return; }
             ownsTravel = false;
-            if (property != Property.Fc) { Finish("Lifestream did not arrive inside your FC house. Check its house registration."); return; }
+            // Housing identity can be unavailable or mismatched after zoning. The named door
+            // is direct evidence of the hall; allow objects time to populate after travel.
+            if (!RoomRoute.HallAvailable(property, FindDoor() != null))
+            {
+                if (travelIdleSince == 0) travelIdleSince = now;
+                if (now - travelIdleSince >= 20000) Finish("Couldn't find the additional chambers door after Lifestream travel.");
+                return;
+            }
             hallTerritory = client.TerritoryType;
             Advance(Phase.FindDoor, 15000);
             return;
@@ -132,7 +141,7 @@ internal sealed unsafe class PrivateRoomShortcut : IDisposable
             else if (client.TerritoryType != hallTerritory && property != null) Finish("Unexpected destination; stopped.");
             return;
         }
-        if (client.TerritoryType != hallTerritory || property != Property.Fc) { Finish("Left your FC hall; room travel stopped."); return; }
+        if (client.TerritoryType != hallTerritory) { Finish("Left your FC hall; room travel stopped."); return; }
         if (stage == Phase.Choose)
         {
             ChooseRoom();
