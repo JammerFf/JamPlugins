@@ -9,6 +9,21 @@ void Check<T>(T actual, T expected)
         throw new Exception($"Check {checks}: expected {expected}, got {actual}");
 }
 
+Check(RoomRoute.Parse(" room "), RoomCommand.Enter);
+Check(RoomRoute.Parse("ROOM   STOP"), RoomCommand.Stop);
+Check(RoomRoute.Parse("room workshop"), RoomCommand.Unknown);
+Check(RoomRoute.Parse("room 2"), RoomCommand.Unknown);
+Check(Routes.Parse("room"), new Request(Route.PrivateRoom));
+Check(Routes.Parse("room stop"), new Request(Route.PrivateRoomStop));
+Check(Routes.Parse("room extra"), new Request(Route.Help));
+Check(Routes.CanRun(Route.PrivateRoom, false), false);
+Check(Routes.CanRun(Route.PrivateRoomStop, false), true);
+Check(RoomRoute.FindOwnRoom(["Move to the company workshop", "Move to your private chambers", "Move to specified private chambers", "Quit"]), 1);
+Check(RoomRoute.FindOwnRoom(["Move to specified private chambers", "Quit", "Move to your private chambers"]), 2);
+Check(RoomRoute.FindOwnRoom(["Move to the company workshop", "Move to specified private chambers", "Quit"]), -1);
+Check(RoomRoute.FindOwnRoom(["Move to your private chambers", "Quit"]), -1);
+Check(RoomRoute.FindOwnRoom(["Move to your private chambers", "Move to your private chambers", "Move to specified private chambers", "Quit"]), -1);
+Check(RoomRoute.FindOwnRoom(["Purchase private chambers", "Move to specified private chambers", "Quit"]), -1);
 Check(Routes.Parse(""), new Request(Route.Panel));
 Check(Routes.Parse("overlay"), new Request(Route.OverlayPanel));
 Check(Routes.Parse("hair"), new Request(Route.HairPanel));

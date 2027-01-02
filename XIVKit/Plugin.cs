@@ -25,6 +25,8 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ICommandManager commands;
     private readonly IChatGui chat;
     private readonly HousingShortcut housing;
+    private readonly PrivateRoomShortcut privateRoom;
+    private readonly bool roomCommandRegistered;
     private readonly FcBid bid;
     private readonly GuestRemotesWindow guestRemotes;
     private readonly FriendListWindow friends;
@@ -62,7 +64,7 @@ public sealed class Plugin : IDalamudPlugin
     private string roomMatesStatus = "";
 
     public Plugin(IDalamudPluginInterface pluginInterface, ICommandManager commands, IChatGui chat,
-        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner, ITextureProvider textures, IGameInteropProvider interop)
+        IFramework framework, IGameGui gui, IClientState client, IDataManager data, IPluginLog log, IAddonLifecycle lifecycle, IPlayerState player, ICondition conditions, IObjectTable objects, IGameConfig gameConfig, ISigScanner scanner, ITextureProvider textures, IGameInteropProvider interop, ITargetManager targets)
     {
         this.pluginInterface = pluginInterface;
         this.commands = commands;
@@ -99,6 +101,10 @@ public sealed class Plugin : IDalamudPlugin
             throw new InvalidOperationException("The /xivkit command is already registered.");
         }
 
+        privateRoom = new PrivateRoomShortcut(pluginInterface, framework, client, player, conditions, gui, objects, targets, commands, log,
+            housing.CurrentProperty, () => configuration.HousingEnabled, Print);
+        roomCommandRegistered = commands.AddHandler("/jm", new CommandInfo(OnRoomCommand) { HelpMessage = "Travel to your FC private chambers: /jm room. Cancel: /jm room stop.", ShowInHelp = true });
+        if (!roomCommandRegistered) log.Warning("/jm already registered; use /xivkit room instead.");
         configuration.Friends ??= new FriendListSettings();
         friends = new FriendListWindow(configuration.Friends, pluginInterface, framework, client, player, objects, conditions, data, log, SaveSettings, Print);
         friendCommandRegistered = commands.AddHandler("/jfl", new CommandInfo((_, _) => friends.Toggle()) { HelpMessage = "Open or close Jam's Friend List.", ShowInHelp = false });
@@ -113,6 +119,13 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw += Draw;
         pluginInterface.UiBuilder.OpenMainUi += OpenKit;
         pluginInterface.UiBuilder.OpenConfigUi += OpenKit;
+    }
+
+    private void OnRoomCommand(string _, string input)
+    {
+        var route = RoomRoute.Parse(input);
+        if (route == RoomCommand.Unknown) { Print("Use /jm room or /jm room stop."); return; }
+        privateRoom.Queue(route);
     }
 
     private void OnCommand(string _, string input)
@@ -144,6 +157,8 @@ public sealed class Plugin : IDalamudPlugin
             case Route.SeamPanel: OpenSeam(); break;
             case Route.HairPanel: OpenHair(); break;
             case Route.HousingPanel: TogglePanel(); break;
+            case Route.PrivateRoom: privateRoom.Queue(RoomCommand.Enter); break;
+            case Route.PrivateRoomStop: privateRoom.Queue(RoomCommand.Stop); break;
             case Route.GuestPanel: guestRemotes.ToggleOverview(); break;
             case Route.NamedGuestPanel: guestRemotes.OpenNamed(request.GuestRemoteName!); break;
             case Route.Help: Print(CommandReference.UnknownCommand); break;
@@ -495,6 +510,12 @@ public sealed class Plugin : IDalamudPlugin
             SaveSettings();
         }
         DrawFeatureDescription("Guest access and interior brightness shortcuts. (/xivkit housing)");
+        ImGui.BeginDisabled(!housingEnabled);
+        if (ImGui.Button("Go to my private room")) privateRoom.Queue(RoomCommand.Enter);
+        ImGui.SameLine();
+        if (ImGui.Button("Stop room travel")) privateRoom.Queue(RoomCommand.Stop);
+        ImGui.EndDisabled();
+        DrawFeatureDescription("/jm room (experimental; requires Lifestream for estate travel and MappingTheRealm or a saved path for the door).");
         var auto = configuration.AutoBid;
         if (ImGui.Checkbox("Auto-confirm FC lottery deposits (spends gil)", ref auto))
         {
@@ -747,6 +768,8 @@ public sealed class Plugin : IDalamudPlugin
         pluginInterface.UiBuilder.Draw -= Draw;
         chat.ChatMessage -= OnRoomMatesTell;
         commands.RemoveHandler(Command);
+        if (roomCommandRegistered) commands.RemoveHandler("/jm");
+        privateRoom.Dispose();
         if (friendCommandRegistered) commands.RemoveHandler("/jfl");
         if (poseCommandRegistered) commands.RemoveHandler("/jampose");
         UnregisterOverlayCommand();

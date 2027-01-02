@@ -1,6 +1,6 @@
 namespace JTweaks.Housing;
 
-internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel, ZoneQuantityPanel, OverlayPanel, SeamPanel, HairPanel }
+internal enum Route { Panel, HousingPanel, Brightness, Access, Help, GuestPanel, NamedGuestPanel, ZoneQuantityPanel, OverlayPanel, SeamPanel, HairPanel, PrivateRoom, PrivateRoomStop }
 internal enum Property { Chamber, Fc, Private, Apartment }
 internal enum Intent { Toggle, Lock, Unlock }
 internal enum Step { Housing, Estate, Property, AccessDialog, BrightnessDialog }
@@ -30,6 +30,9 @@ internal static class Routes
     {
         var words = input.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         if (words.Length == 0) return new(Route.Panel);
+        var room = RoomRoute.Parse(input);
+        if (room == RoomCommand.Enter) return new(Route.PrivateRoom);
+        if (room == RoomCommand.Stop) return new(Route.PrivateRoomStop);
         if (words[0].Equals("hair", StringComparison.OrdinalIgnoreCase))
             return words.Length == 1 ? new(Route.HairPanel) : new(Route.Help);
         if (words[0].Equals("seam", StringComparison.OrdinalIgnoreCase))
@@ -69,7 +72,7 @@ internal static class Routes
     }
 
     internal static bool CanRun(Route route, bool housingEnabled) =>
-        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel or Route.NamedGuestPanel or Route.ZoneQuantityPanel or Route.OverlayPanel or Route.SeamPanel or Route.HairPanel;
+        housingEnabled || route is Route.Panel or Route.Help or Route.GuestPanel or Route.NamedGuestPanel or Route.ZoneQuantityPanel or Route.OverlayPanel or Route.SeamPanel or Route.HairPanel or Route.PrivateRoomStop;
 
     internal static Property? MatchCurrentProperty(PropertyLocation current, ushort originalDistrict,
         IReadOnlyList<(Property Property, PropertyLocation Location)> owned)

@@ -19,6 +19,9 @@ internal static class CommandReference
         new("Housing",
         [
             new(Root + " housing", "Open or close the Housing Remote."),
+            new("/jm room", "Travel to your own FC private chambers (experimental)."),
+            new("/jm room stop", "Cancel private-room travel."),
+            new(Root + " room", "Fallback command for /jm room."),
             new(Root + " housing brightness", "Open or close the original Interior Settings menu."),
             new(Root + " housing brightness 0", "Set the room you are in to brightness 0."),
             new(Root + " housing brightness 1", "Set the room you are in to brightness 1."),

@@ -2,7 +2,7 @@
 
 Some smol QoL tweaks for our smol indie company game!!
 
-- **Housing:** Control guest access and set interior brightness with a small remote.
+- **Housing:** Control guest access and set interior brightness with a small remote. `/jm room` (experimental) travels to your own FC private chambers on your home world; `/jm room stop` cancels. Requires Lifestream for estate travel and MappingTheRealm or a saved Lifestream workshop path to reach the door. English menus only. `/xivkit room` is an alternative if `/jm` is occupied.
 - **Room mates:** Use incoming tells to toggle guest access or set brightness.
 - **Guest Remote:** Send a configured tell with one click.
 - **Friend List:** Search and sort friends, with optional automatic refresh every 5 or 10 minutes. (/jfl)
